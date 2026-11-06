@@ -250,10 +250,16 @@ class SelectorBrain(
         class ProbeSet(val done: CompletableDeferred<ProbeRequestResult?>, val full: Boolean) : Event
 
         /** One batch of a sweep that finishes behind the event loop. */
-        class Batch(val key: NetworkKey, val results: Map<NodeId, ProbeResult>) : Event
+        class Batch(val epoch: Long, val network: BrainEvent.NetworkChanged, val results: Map<NodeId, ProbeResult>) : Event
 
         /** A sweep finished; [done] is the UI request that started it, if any. */
-        class SweepDone(val probed: Int, val full: Boolean, val done: CompletableDeferred<ProbeRequestResult?>?) : Event
+        class SweepDone(
+            val epoch: Long,
+            val network: BrainEvent.NetworkChanged,
+            val probed: Int,
+            val full: Boolean,
+            val done: CompletableDeferred<ProbeRequestResult?>?,
+        ) : Event
 
         /** [finalists] in preference order, the current node first. */
         class ThroughputDone(val key: NetworkKey, val finalists: List<NodeId>, val results: Map<NodeId, Throughput?>) : Event
@@ -306,6 +312,15 @@ class SelectorBrain(
 
     private class Fatal(val reason: String, val detail: String? = null) : Exception(reason)
 
+    private class SweepInterrupted : Exception()
+
+    private class Sweep(
+        val epoch: Long,
+        val network: BrainEvent.NetworkChanged,
+        val results: Channel<Map<NodeId, ProbeResult>>,
+        val job: Job,
+    )
+
     private inner class Session(private val scope: CoroutineScope, private val events: Channel<Event>) {
         private lateinit var net: BrainEvent.NetworkChanged
         private lateinit var split: SplitSettings
@@ -332,6 +347,8 @@ class SelectorBrain(
         private var retryAt: Long? = null
         private var retryBackoff = config.retryBaseMs
         private var offline = false
+        private var sweepEpoch = 0L
+        private val sweeps = mutableListOf<Sweep>()
 
         /** When the core last started over on fresh connections: a reload or a network reset. */
         private var freshSinceMs: Long? = null
@@ -353,7 +370,16 @@ class SelectorBrain(
             net = network.filterNotNull().first()
             split = SplitSettings.of(splitRules.rules.first(), settings.settings.first(), ruleSets.first())
             selection = selectionPort.selection.first()
-            establish()
+            while (true) {
+                try {
+                    establish()
+                    break
+                } catch (_: SweepInterrupted) {
+                    cancelSweeps()
+                    loaded = null
+                    net = network.filterNotNull().first()
+                }
+            }
             _live.value = emptySet()
             onEstablished()
             scope.launch { network.collect { events.send(if (it == null) Event.Offline else Event.Net(it)) } }
@@ -563,12 +589,21 @@ class SelectorBrain(
                     val wait = due - clock.elapsedMs()
                     if (wait <= 0) null else select<Event?> { events.onReceive { it }; onTimeout(wait) { null } }
                 }
-                if (event == null) fireTimers() else handle(event)
+                try {
+                    if (event == null) fireTimers() else handle(event)
+                } catch (_: SweepInterrupted) {
+                    // The network watcher queued recovery; stop the old operation before handling it.
+                }
             }
         }
 
         private suspend fun handle(event: Event) = when (event) {
-            is Event.Net -> if (offline && event.net == net) resume() else onNetwork(event.net)
+            is Event.Net -> when {
+                // A slow probe can leave several transitions queued; only the current network needs recovery work.
+                event.net != network.value -> Unit
+                offline && event.net == net -> resume()
+                else -> onNetwork(event.net)
+            }
             Event.Offline -> goOffline()
             is Event.Split -> onSplit(event.split)
             is Event.Selection -> onSelection(event.selection)
@@ -586,10 +621,14 @@ class SelectorBrain(
             Event.Unblocked -> startOver(::resetNetworkIfDue)
             Event.AppsChanged -> loaded?.let { reapply(it.plan, split) } ?: Unit
             is Event.ProbeSet -> startSetProbe(event.done, event.full)
-            is Event.Batch -> if (event.key == net.key) record(event.results) else Unit
+            is Event.Batch -> if (currentSweep(event.epoch, event.network)) record(event.results) else Unit
             is Event.SweepDone -> {
-                if (event.full) activity.markFull()
-                event.done?.complete(ProbeRequestResult.Done(event.probed, event.full))
+                if (currentSweep(event.epoch, event.network)) {
+                    if (event.full) activity.markFull()
+                    event.done?.complete(ProbeRequestResult.Done(event.probed, event.full))
+                } else {
+                    event.done?.complete(ProbeRequestResult.NoNetwork)
+                }
                 Unit
             }
             is Event.ThroughputDone -> onThroughput(event)
@@ -597,6 +636,7 @@ class SelectorBrain(
 
         /** Timers freeze and nothing is probed, so a dead network spends no failure, switch or backoff budget. */
         private fun goOffline() {
+            cancelSweeps()
             offline = true
             failures = 0
             upward = null
@@ -788,6 +828,11 @@ class SelectorBrain(
         /** Re-probes the whole pool off-TUN and reloads only if the new plan needs nodes not loaded yet. */
         private suspend fun rescue() {
             val before = current ?: return
+            // Network changes reach rescue directly too; keep full sweeps deferred until the screen returns.
+            if (!screenOn.value) {
+                degrade()
+                return
+            }
             val fresh = probePool()
             replan()
             if (!plan.isEmpty() && needsReload()) {
@@ -912,6 +957,7 @@ class SelectorBrain(
         private suspend fun onNetwork(next: BrainEvent.NetworkChanged) {
             offline = false
             if (next == net) return
+            cancelSweeps()
             net = next
             enterNetwork()
             failures = 0
@@ -1028,11 +1074,15 @@ class SelectorBrain(
             val good = remembered?.lastGood
             val ordered = sweepOrder(pool, good)
             val stepOf = ordered.associate { it.id to ChainStep.indexOf(selection.chain, it.subs) }
-            val out = launchSweep(ordered)
+            val sweep = launchSweep(ordered)
             val fresh = HashMap<NodeId, ProbeResult>()
             var passed = 0
             var early = false
-            for (batch in out) {
+            for (batch in sweep.results) {
+                if (!currentSweep(sweep.epoch, sweep.network)) {
+                    sweep.job.cancel()
+                    throw SweepInterrupted()
+                }
                 record(batch)
                 fresh += batch
                 passed += batch.values.count { it.passed() }
@@ -1043,18 +1093,16 @@ class SelectorBrain(
                 }
             }
             if (!early) {
+                sweep.job.join()
+                if (sweep.job.isCancelled || !currentSweep(sweep.epoch, sweep.network)) throw SweepInterrupted()
                 if (full) activity.markFull()
                 return fresh
             }
-            val on = net.key
-            scope.launch {
-                var probed = fresh.size
-                for (batch in out) {
-                    probed += batch.size
-                    events.send(Event.Batch(on, batch))
-                }
-                events.send(Event.SweepDone(probed, full, null))
+            if (!currentSweep(sweep.epoch, sweep.network)) {
+                sweep.job.cancel()
+                throw SweepInterrupted()
             }
+            scope.launch { collectSweep(sweep, fresh.size, full, null) }
             return fresh
         }
 
@@ -1066,6 +1114,10 @@ class SelectorBrain(
 
         /** The location list's probe of the set pool; batches land in the stats as they finish. */
         private suspend fun startSetProbe(done: CompletableDeferred<ProbeRequestResult?>, full: Boolean) {
+            if (offline || net != network.value) {
+                done.complete(ProbeRequestResult.NoNetwork)
+                return
+            }
             val all = Pools.probeTargets(guard(emptyList()) { nodeRepo.nodes.first() }, selection)
             if (all.isEmpty()) {
                 done.complete(ProbeRequestResult.NoNodes)
@@ -1080,16 +1132,8 @@ class SelectorBrain(
                 Pools.hotTargets(all, selection.chain, step, keep, stats.toMap(), nowMs = clock.nowMs(), verifiedTtlMs = config.verifiedTtlMs)
             }
             val whole = targets.size == all.size
-            val out = launchSweep(sweepOrder(targets, current?.node?.id))
-            val on = net.key
-            scope.launch {
-                var probed = 0
-                for (batch in out) {
-                    probed += batch.size
-                    events.send(Event.Batch(on, batch))
-                }
-                events.send(Event.SweepDone(probed, whole, done))
-            }
+            val sweep = launchSweep(sweepOrder(targets, current?.node?.id))
+            scope.launch { collectSweep(sweep, 0, whole, done) }
         }
 
         private fun sweepOrder(nodes: List<Node>, first: NodeId?): List<Node> {
@@ -1100,19 +1144,57 @@ class SelectorBrain(
         }
 
         /** Starts a sweep beside the event loop; touches no session state, its batches arrive on the returned channel. */
-        private fun launchSweep(ordered: List<Node>): Channel<Map<NodeId, ProbeResult>> {
+        private fun launchSweep(ordered: List<Node>): Sweep {
             val out = Channel<Map<NodeId, ProbeResult>>(Channel.UNLIMITED)
             val on = net
             val running = loaded?.tags.orEmpty()
             val dns = split.settings.dns
             val now = clock.nowMs()
             val timeouts = ordered.associate { it.id.tag to config.probeTimeoutMs(on.key.transport, stats[it.id], now) }
-            scope.launch {
+            val job = scope.launch {
+                val producer = coroutineContext[Job]!!
                 runSweep(ordered, config.sweepBatch(on.key.transport), sweepParallel(config, on.key.transport), activity, out) { batch ->
-                    probeNodes(batch, running, on, dns, timeouts)
+                    checkSweepNetwork(on, producer)
+                    val results = probeNodes(batch, running, on, dns, timeouts)
+                    checkSweepNetwork(on, producer)
+                    results
                 }
             }
-            return out
+            // A job canceled before it starts never reaches runSweep's finally block.
+            job.invokeOnCompletion { out.close() }
+            sweeps.removeAll { it.job.isCompleted }
+            return Sweep(sweepEpoch, on, out, job).also { sweeps += it }
+        }
+
+        private fun checkSweepNetwork(on: BrainEvent.NetworkChanged, producer: Job) {
+            if (network.value == on) return
+            val cause = CancellationException("probe network replaced")
+            producer.cancel(cause)
+            throw cause
+        }
+
+        private fun cancelSweeps() {
+            sweepEpoch++
+            sweeps.forEach { it.job.cancel() }
+            sweeps.clear()
+        }
+
+        private fun currentSweep(epoch: Long, on: BrainEvent.NetworkChanged): Boolean =
+            epoch == sweepEpoch && !offline && on == net && on == network.value
+
+        /** Canceled producers close their channels too, but neither count as a full scan nor leave the UI request waiting. */
+        private suspend fun collectSweep(sweep: Sweep, initialProbed: Int, full: Boolean, done: CompletableDeferred<ProbeRequestResult?>?) {
+            var probed = initialProbed
+            for (batch in sweep.results) {
+                probed += batch.size
+                events.send(Event.Batch(sweep.epoch, sweep.network, batch))
+            }
+            sweep.job.join()
+            if (sweep.job.isCancelled) {
+                done?.complete(ProbeRequestResult.NoNetwork)
+            } else {
+                events.send(Event.SweepDone(sweep.epoch, sweep.network, probed, full, done))
+            }
         }
 
         /** Touches no session state. */

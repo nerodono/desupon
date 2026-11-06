@@ -23,10 +23,13 @@ object LibboxSetup {
     @Volatile
     private var done = false
 
+    @Volatile
+    private var powerReportsEnabled = false
+
     /** Base and working path of the core; the core writes its config snapshot and crash output here. */
     fun boxDir(context: Context): File = File(context.noBackupFilesDir, BOX_DIR)
 
-    fun ensure(context: Context, oom: OomOptions = OomOptions(), debug: Boolean = false) {
+    fun ensure(context: Context, oom: OomOptions = OomOptions(), debug: Boolean = false, powerReports: Boolean = false) {
         if (done) return
         synchronized(this) {
             if (done) return
@@ -34,18 +37,19 @@ object LibboxSetup {
             // Setup archives a crash log together with any config snapshot it finds.
             File(box, CONFIG_SNAPSHOT).delete()
             try {
-                Libbox.setup(options(box.path, context.cacheDir.path, oom, debug))
+                Libbox.setup(options(box.path, context.cacheDir.path, oom, debug, powerReports))
             } catch (e: Exception) {
                 throw CoreException.from(e)
             } finally {
                 scrubConfigSnapshots(box)
             }
+            powerReportsEnabled = powerReports
             done = true
         }
     }
 
     fun reloadOom(context: Context, oom: OomOptions, debug: Boolean = false) {
-        Libbox.reloadSetupOptions(options(boxDir(context).path, context.cacheDir.path, oom, debug))
+        Libbox.reloadSetupOptions(options(boxDir(context).path, context.cacheDir.path, oom, debug, powerReportsEnabled))
     }
 
     /** Removes a config snapshot, which would hold node keys, should the core have written one. */
@@ -62,7 +66,7 @@ object LibboxSetup {
     fun fixAndroidStack(sdk: Int = Build.VERSION.SDK_INT, debug: Boolean = false): Boolean =
         debug || sdk in Build.VERSION_CODES.N..Build.VERSION_CODES.N_MR1 || sdk >= Build.VERSION_CODES.P
 
-    private fun options(box: String, temp: String, oom: OomOptions, debug: Boolean) = SetupOptions().also {
+    private fun options(box: String, temp: String, oom: OomOptions, debug: Boolean, powerReports: Boolean) = SetupOptions().also {
         it.basePath = box
         it.workingPath = box
         it.tempPath = temp
@@ -75,6 +79,6 @@ object LibboxSetup {
         it.oomKillerEnabled = oom.killerEnabled
         it.oomKillerDisabled = oom.killerDisabled
         it.oomMemoryLimit = oom.memoryLimitMb.toLong() * 1024L * 1024L
-        it.powerReportEnabled = false
+        it.powerReportEnabled = powerReports
     }
 }

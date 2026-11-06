@@ -522,6 +522,59 @@ class SelectorBrainTest {
     }
 
     @Test
+    fun `network changes queued behind a probe skip networks already replaced`() = runTest {
+        val node = Nodes.ss("node")
+        val h = Harness(this, listOf(node))
+        h.alive(node)
+        h.connectOn(WIFI)
+        runCurrent()
+        h.journal.entries.clear()
+        val gate = CompletableDeferred<Unit>()
+        h.prober.liveGate = gate
+        h.brain.onEvent(BrainEvent.Tick)
+        runCurrent()
+
+        h.brain.onEvent(netEvent(WIFI_B))
+        runCurrent()
+        h.brain.onEvent(netEvent(CELL))
+        runCurrent()
+        h.prober.liveGate = null
+        gate.complete(Unit)
+        runCurrent()
+
+        assertEquals(1, h.journal.entries.count { it == "detect" }, "only the current network needs detection and probes")
+        assertTrue(WIFI_B !in h.memory.map, "an obsolete queued network must not receive results from the current network")
+        assertEquals(node.id, h.memory.map.getValue(CELL).lastGood)
+        h.assertOn(node)
+    }
+
+    @Test
+    fun `a queued disconnect and return to the same network still checks recovery`() = runTest {
+        val node = Nodes.ss("node")
+        val h = Harness(this, listOf(node))
+        h.alive(node)
+        h.connectOn(WIFI)
+        runCurrent()
+        h.journal.entries.clear()
+        val gate = CompletableDeferred<Unit>()
+        h.prober.liveGate = gate
+        h.brain.onEvent(BrainEvent.Tick)
+        runCurrent()
+
+        h.brain.onEvent(BrainEvent.NetworkLost)
+        runCurrent()
+        h.brain.onEvent(netEvent(WIFI))
+        runCurrent()
+        h.prober.liveGate = null
+        gate.complete(Unit)
+        runCurrent()
+
+        assertEquals(2, h.journal.entries.count { it == "probeLive:${node.tag}" }, "returning to the same network still checks the tunnel")
+        assertEquals(0, h.journal.entries.count { it == "detect" })
+        h.assertOn(node)
+    }
+
+    @Test
     fun `network change moves to the last good node of the new network without reload`() = runTest {
         val d1 = Nodes.ss("d1")
         val d2 = Nodes.ss("d2")

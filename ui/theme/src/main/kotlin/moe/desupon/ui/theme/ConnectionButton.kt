@@ -2,6 +2,7 @@ package moe.desupon.ui.theme
 
 import android.animation.ValueAnimator
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -110,7 +111,7 @@ fun ConnectionButton(
 
     val spin = loop(animate && kind in SpinningKinds, durationMs = if (kind == Kind.Connecting) 1200 else 2400)
     val drops = loop(animate && kind in PouringKinds, durationMs = 900)
-    val breath = loop(animate && kind == Kind.Connected, durationMs = 2000, reverse = true, static = 0.5f)
+    val breath = connectedGlow(kind == Kind.Connected, animate)
 
     val segments = remember(state) {
         (state as? ConnectionButtonState.Checking)?.let { checkingSegments(it.subscriptionsAlive.size) }.orEmpty()
@@ -254,6 +255,20 @@ private val SpinningKinds = setOf(Kind.Checking, Kind.Connecting, Kind.Switching
 private val PouringKinds = setOf(Kind.Checking, Kind.Connecting, Kind.Switching)
 private const val GlyphRatio = 0.36f
 private const val PourTiltDegrees = 30f
+
+/** Confirms the connection once, then leaves a steady glow without requesting continuous frames. */
+@Composable
+private fun connectedGlow(connected: Boolean, animate: Boolean): State<Float> {
+    val glow = remember { Animatable(0.5f) }
+    LaunchedEffect(connected, animate) {
+        glow.snapTo(0.5f)
+        if (connected && animate) {
+            glow.animateTo(1f, tween(700, easing = FastOutSlowInEasing))
+            glow.animateTo(0.5f, tween(1300, easing = FastOutSlowInEasing))
+        }
+    }
+    return glow.asState()
+}
 
 @Composable
 private fun loop(

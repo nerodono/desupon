@@ -1,0 +1,1140 @@
+diff --git a/transport/v2rayxhttp/client.go b/transport/v2rayxhttp/client.go
+index 08beb3f..75e64a9 100644
+--- a/transport/v2rayxhttp/client.go
++++ b/transport/v2rayxhttp/client.go
+@@ -127,6 +127,13 @@ func NewClient(ctx context.Context, logger log.ContextLogger, dialer N.Dialer, s
+ }
+ 
+ func (c *Client) DialContext(ctx context.Context) (net.Conn, error) {
++	if err := ctx.Err(); err != nil {
++		return nil, err
++	}
++	// Dial cancellation owns every partial request until the complete split
++	// connection is returned. Afterwards only closing that connection cancels it.
++	connCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
++	stopPending := context.AfterFunc(ctx, cancel)
+ 	options := c.options
+ 	mode := c.options.Mode
+ 	sessionId := ""
+@@ -151,6 +158,7 @@ func (c *Client) DialContext(ctx context.Context) (net.Conn, error) {
+ 			if closed.Add(1) > 1 {
+ 				return
+ 			}
++			cancel()
+ 			if xmuxClient != nil {
+ 				xmuxClient.AddOpenUsage(-1)
+ 			}
+@@ -159,23 +167,47 @@ func (c *Client) DialContext(ctx context.Context) (net.Conn, error) {
+ 			}
+ 		},
+ 	}
++	succeeded := false
++	defer func() {
++		stopPending()
++		if !succeeded {
++			conn.onClose()
++			common.Close(reader)
++			common.Close(conn.writer)
++			common.Close(conn.reader)
++		}
++	}()
++	finish := func() (net.Conn, error) {
++		stopped := stopPending()
++		if !stopped || ctx.Err() != nil {
++			return nil, ctx.Err()
++		}
++		succeeded = true
++		return &conn, nil
++	}
+ 	var err error
+ 	if mode == "stream-one" {
+ 		requestURL.Path = options.GetNormalizedPath()
+ 		if xmuxClient != nil {
+ 			xmuxClient.LeftRequests.Add(-1)
+ 		}
+-		conn.reader, conn.remoteAddr, conn.localAddr, err = httpClient.OpenStream(ctx, requestURL.String(), sessionId, reader, false)
+-		if err != nil { // browser dialer only
++		conn.reader, conn.remoteAddr, conn.localAddr, err = httpClient.OpenStream(connCtx, requestURL.String(), sessionId, reader, false)
++		if err != nil {
++			if cause := ctx.Err(); cause != nil {
++				return nil, cause
++			}
+ 			return nil, err
+ 		}
+-		return &conn, nil
++		return finish()
+ 	} else { // stream-down
+ 		if xmuxClient2 != nil {
+ 			xmuxClient2.LeftRequests.Add(-1)
+ 		}
+-		conn.reader, conn.remoteAddr, conn.localAddr, err = httpClient2.OpenStream(ctx, requestURL2.String(), sessionId, nil, false)
+-		if err != nil { // browser dialer only
++		conn.reader, conn.remoteAddr, conn.localAddr, err = httpClient2.OpenStream(connCtx, requestURL2.String(), sessionId, nil, false)
++		if err != nil {
++			if cause := ctx.Err(); cause != nil {
++				return nil, cause
++			}
+ 			return nil, err
+ 		}
+ 	}
+@@ -183,11 +215,14 @@ func (c *Client) DialContext(ctx context.Context) (net.Conn, error) {
+ 		if xmuxClient != nil {
+ 			xmuxClient.LeftRequests.Add(-1)
+ 		}
+-		_, _, _, err = httpClient.OpenStream(ctx, requestURL.String(), sessionId, reader, true)
+-		if err != nil { // browser dialer only
++		_, _, _, err = httpClient.OpenStream(connCtx, requestURL.String(), sessionId, reader, true)
++		if err != nil {
++			if cause := ctx.Err(); cause != nil {
++				return nil, cause
++			}
+ 			return nil, err
+ 		}
+-		return &conn, nil
++		return finish()
+ 	}
+ 	scMaxEachPostBytes := options.GetNormalizedScMaxEachPostBytes()
+ 	scMinPostsIntervalMs := options.GetNormalizedScMinPostsIntervalMs()
+@@ -222,7 +257,7 @@ func (c *Client) DialContext(ctx context.Context) (net.Conn, error) {
+ 					break
+ 				}
+ 				wroteRequest := done.New()
+-				ctx := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
++				ctx := httptrace.WithClientTrace(connCtx, &httptrace.ClientTrace{
+ 					WroteRequest: func(httptrace.WroteRequestInfo) {
+ 						wroteRequest.Close()
+ 					},
+@@ -230,7 +265,15 @@ func (c *Client) DialContext(ctx context.Context) (net.Conn, error) {
+ 				seqStr := strconv.FormatInt(seq, 10)
+ 				seq += 1
+ 				if scMinPostsIntervalMs.From > 0 {
+-					time.Sleep(time.Duration(scMinPostsIntervalMs.Rand())*time.Millisecond - time.Since(lastWrite))
++					delay := time.NewTimer(time.Duration(scMinPostsIntervalMs.Rand())*time.Millisecond - time.Since(lastWrite))
++					select {
++					case <-delay.C:
++					case <-connCtx.Done():
++						delay.Stop()
++						buf.ReleaseMulti(chunk)
++						buf.ReleaseMulti(remainder)
++						return
++					}
+ 				}
+ 				lastWrite = time.Now()
+ 				if dynamicXmuxClient != nil && (dynamicXmuxClient.LeftRequests.Add(-1) <= 0 ||
+@@ -252,12 +295,17 @@ func (c *Client) DialContext(ctx context.Context) (net.Conn, error) {
+ 					}
+ 				}(dynamicHTTPClient)
+ 				if _, ok := dynamicHTTPClient.(*DefaultDialerClient); ok {
+-					<-wroteRequest.Wait()
++					select {
++					case <-wroteRequest.Wait():
++					case <-connCtx.Done():
++						buf.ReleaseMulti(remainder)
++						return
++					}
+ 				}
+ 			}
+ 		}
+ 	}()
+-	return &conn, nil
++	return finish()
+ }
+ 
+ func (c *Client) Close() error {
+@@ -306,11 +354,22 @@ func getBaseRequestURL(options *option.V2RayXHTTPBaseOptions, dest M.Socksaddr,
+ 
+ func createHTTPClient(ctx context.Context, dest M.Socksaddr, dialer N.Dialer, options *option.V2RayXHTTPBaseOptions, tlsConfig tls.Config) DialerClient {
+ 	httpVersion := decideHTTPVersion(tlsConfig)
++	client := &DefaultDialerClient{options: options, httpVersion: httpVersion, uploadRawPool: &sync.Pool{}}
+ 	dialContext := func(ctxInner context.Context) (net.Conn, error) {
+ 		conn, err := dialer.DialContext(ctxInner, "tcp", dest)
+ 		if err != nil {
+ 			return nil, err
+ 		}
++		// A dialer may finish after its caller stopped waiting. Do not hand a
++		// late socket to a transport whose pool was already retired.
++		if err := ctxInner.Err(); err != nil {
++			_ = conn.Close()
++			return nil, err
++		}
++		conn, err = client.trackConn(conn)
++		if err != nil {
++			return nil, err
++		}
+ 		if tlsConfig != nil && httpVersion != "3" {
+ 			return tls.ClientHandshake(ctxInner, conn, tlsConfig)
+ 		}
+@@ -345,6 +404,14 @@ func createHTTPClient(ctx context.Context, dest M.Socksaddr, dialer N.Dialer, op
+ 				if dErr != nil {
+ 					return nil, dErr
+ 				}
++				if err := ctx.Err(); err != nil {
++					_ = udpConn.Close()
++					return nil, err
++				}
++				udpConn, dErr = client.trackConn(udpConn)
++				if dErr != nil {
++					return nil, dErr
++				}
+ 				conn, dErr := qtls.DialEarly(ctx, udpConn, tlsConfig, cfg)
+ 				if dErr != nil {
+ 					_ = udpConn.Close()
+@@ -383,14 +450,7 @@ func createHTTPClient(ctx context.Context, dest M.Socksaddr, dialer N.Dialer, op
+ 			DisableKeepAlives: true,
+ 		}
+ 	}
+-	client := &DefaultDialerClient{
+-		options: options,
+-		client: &http.Client{
+-			Transport: transport,
+-		},
+-		httpVersion:    httpVersion,
+-		uploadRawPool:  &sync.Pool{},
+-		dialUploadConn: dialContext,
+-	}
++	client.client = &http.Client{Transport: transport}
++	client.dialUploadConn = dialContext
+ 	return client
+ }
+diff --git a/transport/v2rayxhttp/dialer.go b/transport/v2rayxhttp/dialer.go
+index 82c9f28..7094e9f 100644
+--- a/transport/v2rayxhttp/dialer.go
++++ b/transport/v2rayxhttp/dialer.go
+@@ -9,9 +9,11 @@ import (
+ 	"net"
+ 	"net/http"
+ 	"net/http/httptrace"
++	"os"
+ 	"strings"
+ 	"sync"
+ 	"sync/atomic"
++	"weak"
+ 
+ 	"github.com/sagernet/sing-box/common/force_close"
+ 	common "github.com/sagernet/sing-box/common/xray"
+@@ -43,79 +45,149 @@ type DefaultDialerClient struct {
+ 	uploadRawPool  *sync.Pool
+ 	dialUploadConn func(ctxInner context.Context) (net.Conn, error)
+ 
+-	mtx sync.RWMutex
++	mtx         sync.RWMutex
++	connections map[weak.Pointer[trackedClientConn]]struct{}
+ }
+ 
+ func (c *DefaultDialerClient) Close() {
+ 	c.mtx.Lock()
+-	defer c.mtx.Unlock()
+ 	if c.closed {
++		c.mtx.Unlock()
+ 		return
+ 	}
+ 	c.closed = true
+-	c.client.Transport = force_close.ResetTransport(c.client.Transport)
++	connections := c.connections
++	c.connections = nil
++	c.mtx.Unlock()
++	// A canceled dial can finish before HTTP/2 adds the socket to its pool.
++	// Own raw sockets too, so retiring this client closes that handoff window.
++	for reference := range connections {
++		if conn := reference.Value(); conn != nil {
++			_ = conn.Close()
++		}
++	}
++	force_close.ResetTransport(c.client.Transport)
++}
++
++func (c *DefaultDialerClient) trackConn(conn net.Conn) (net.Conn, error) {
++	c.mtx.Lock()
++	if c.closed {
++		c.mtx.Unlock()
++		_ = conn.Close()
++		return nil, os.ErrClosed
++	}
++	tracked := &trackedClientConn{Conn: conn, client: c}
++	if c.connections == nil {
++		c.connections = make(map[weak.Pointer[trackedClientConn]]struct{})
++	}
++	// A sync.Pool may discard idle HTTP/1 sockets without calling Close.
++	// Keep retirement references weak so those sockets remain collectible.
++	for reference := range c.connections {
++		if reference.Value() == nil {
++			delete(c.connections, reference)
++		}
++	}
++	tracked.reference = weak.Make(tracked)
++	c.connections[tracked.reference] = struct{}{}
++	c.mtx.Unlock()
++	return tracked, nil
+ }
+ 
++type trackedClientConn struct {
++	net.Conn
++	client    *DefaultDialerClient
++	once      sync.Once
++	reference weak.Pointer[trackedClientConn]
++}
++
++func (c *trackedClientConn) Close() error {
++	err := c.Conn.Close()
++	c.once.Do(func() {
++		c.client.mtx.Lock()
++		delete(c.client.connections, c.reference)
++		c.client.mtx.Unlock()
++	})
++	return err
++}
++
++func (c *trackedClientConn) Upstream() any           { return c.Conn }
++func (c *trackedClientConn) ReaderReplaceable() bool { return true }
++func (c *trackedClientConn) WriterReplaceable() bool { return true }
++
+ func (c *DefaultDialerClient) IsClosed() bool {
+ 	c.mtx.RLock()
+ 	defer c.mtx.RUnlock()
+ 	return c.closed
+ }
+ 
+-func (c *DefaultDialerClient) OpenStream(ctx context.Context, url string, sessionId string, body io.Reader, uploadOnly bool) (wrc io.ReadCloser, remoteAddr, localAddr net.Addr, err error) {
+-	// this is done when the TCP/UDP connection to the server was established,
+-	// and we can unblock the Dial function and print correct net addresses in
+-	// logs
+-	gotConn := done.New()
++func (c *DefaultDialerClient) OpenStream(ctx context.Context, url string, sessionId string, body io.Reader, uploadOnly bool) (io.ReadCloser, net.Addr, net.Addr, error) {
++	if err := ctx.Err(); err != nil {
++		return nil, nil, nil, err
++	}
++	// Publish connection metadata separately from the response worker: HTTP
++	// errors can arrive after GotConn has already handed the stream to its owner.
++	gotConn := make(chan httptrace.GotConnInfo, 1)
+ 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+-		GotConn: func(connInfo httptrace.GotConnInfo) {
+-			remoteAddr = connInfo.Conn.RemoteAddr()
+-			localAddr = connInfo.Conn.LocalAddr()
+-			gotConn.Close()
++		GotConn: func(info httptrace.GotConnInfo) {
++			select {
++			case gotConn <- info:
++			default:
++			}
+ 		},
+ 	})
+-	method := "GET" // stream-down
++	method := "GET"
+ 	if body != nil {
+-		method = c.options.GetNormalizedUplinkHTTPMethod() // stream-up/one
++		method = c.options.GetNormalizedUplinkHTTPMethod()
+ 	}
+-	reqCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
++	reqCtx, cancel := context.WithCancel(ctx)
+ 	req, err := http.NewRequestWithContext(reqCtx, method, url, body)
+ 	if err != nil {
+ 		cancel()
+ 		return nil, nil, nil, err
+ 	}
+ 	FillStreamRequest(req, sessionId, "", c.options)
+-	wrc = &WaitReadCloser{wait: done.New(), Cancel: cancel}
++	wrc := &WaitReadCloser{wait: done.New(), Cancel: cancel}
++	requestError := make(chan error, 1)
+ 	go func() {
+-		var resp *http.Response
+-		resp, err = c.client.Do(req)
++		resp, err := c.client.Do(req)
+ 		if err != nil {
+-			if !uploadOnly && !errors.Is(err, context.Canceled) { // stream-down is enough
++			if !uploadOnly && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
+ 				c.Close()
+ 			}
+ 			cancel()
+-			gotConn.Close()
+ 			common.Close(body)
+ 			wrc.Close()
++			requestError <- err
+ 			return
+ 		}
+-		if resp.StatusCode != 200 || uploadOnly { // stream-up
++		if resp.StatusCode != 200 || uploadOnly {
+ 			io.Copy(io.Discard, resp.Body)
+-			resp.Body.Close() // if it is called immediately, the upload will be interrupted also
++			resp.Body.Close()
+ 			common.Close(body)
+ 			cancel()
+ 			wrc.Close()
+ 			return
+ 		}
+-		wrc.(*WaitReadCloser).Set(resp.Body)
++		wrc.Set(resp.Body)
+ 	}()
+-	<-gotConn.Wait()
+-	return
++	select {
++	case info := <-gotConn:
++		if err := ctx.Err(); err != nil {
++			wrc.Close()
++			return nil, nil, nil, err
++		}
++		return wrc, info.Conn.RemoteAddr(), info.Conn.LocalAddr(), nil
++	case err := <-requestError:
++		return nil, nil, nil, err
++	case <-ctx.Done():
++		wrc.Close()
++		return nil, nil, nil, ctx.Err()
++	}
+ }
+ 
+ func (c *DefaultDialerClient) PostPacket(ctx context.Context, url string, sessionId string, seqStr string, payload buf.MultiBuffer) error {
+ 	method := c.options.GetNormalizedUplinkHTTPMethod()
+-	req, err := http.NewRequestWithContext(context.WithoutCancel(ctx), method, url, nil)
++	req, err := http.NewRequestWithContext(ctx, method, url, nil)
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -123,11 +195,16 @@ func (c *DefaultDialerClient) PostPacket(ctx context.Context, url string, sessio
+ 	if c.httpVersion != "1.1" {
+ 		resp, err := c.client.Do(req)
+ 		if err != nil {
+-			c.Close()
++			if ctx.Err() == nil {
++				c.Close()
++			}
+ 			return err
+ 		}
+-		io.Copy(io.Discard, resp.Body)
++		_, err = io.Copy(io.Discard, resp.Body)
+ 		defer resp.Body.Close()
++		if err != nil {
++			return err
++		}
+ 		if resp.StatusCode != 200 {
+ 			return E.New("bad status code: ", resp.Status)
+ 		}
+@@ -139,48 +216,64 @@ func (c *DefaultDialerClient) PostPacket(ctx context.Context, url string, sessio
+ 		requestBuff := new(bytes.Buffer)
+ 		requestBuff.Grow(512 + int(req.ContentLength))
+ 		common.Must(req.Write(requestBuff))
+-		var uploadConn any
+-		var h1UploadConn *H1Conn
+ 		for {
+-			uploadConn = c.uploadRawPool.Get()
++			if err := ctx.Err(); err != nil {
++				return err
++			}
++			uploadConn := c.uploadRawPool.Get()
+ 			newConnection := uploadConn == nil
++			var conn *H1Conn
+ 			if newConnection {
+-				newConn, err := c.dialUploadConn(context.WithoutCancel(ctx))
++				raw, err := c.dialUploadConn(ctx)
+ 				if err != nil {
+ 					return err
+ 				}
+-				h1UploadConn = NewH1Conn(newConn)
+-				uploadConn = h1UploadConn
++				conn = NewH1Conn(raw)
+ 			} else {
+-				h1UploadConn = uploadConn.(*H1Conn)
+-
+-				// TODO: Replace 0 here with a config value later
+-				// Or add some other condition for optimization purposes
+-				if h1UploadConn.UnreadedResponsesCount > 0 {
+-					resp, err := http.ReadResponse(h1UploadConn.RespBufReader, req)
++				conn = uploadConn.(*H1Conn)
++			}
++			// Only this request owns a borrowed raw connection. Canceling it must not
++			// reset other streams or leave a blocked HTTP/1 read/write alive.
++			stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
++			retryWrite := false
++			err := func() error {
++				if conn.UnreadedResponsesCount > 0 {
++					resp, err := http.ReadResponse(conn.RespBufReader, req)
+ 					if err != nil {
+-						c.Close()
++						if ctx.Err() == nil {
++							c.Close()
++						}
+ 						return fmt.Errorf("error while reading response: %s", err.Error())
+ 					}
+-					io.Copy(io.Discard, resp.Body)
+-					defer resp.Body.Close()
++					_, err = io.Copy(io.Discard, resp.Body)
++					resp.Body.Close()
++					if err != nil {
++						return err
++					}
+ 					if resp.StatusCode != 200 {
+ 						return fmt.Errorf("got non-200 error response code: %d", resp.StatusCode)
+ 					}
+ 				}
++				_, err := conn.Write(requestBuff.Bytes())
++				retryWrite = err != nil
++				return err
++			}()
++			stopped := stop()
++			if !stopped || ctx.Err() != nil {
++				_ = conn.Close()
++				return ctx.Err()
+ 			}
+-			_, err := h1UploadConn.Write(requestBuff.Bytes())
+-			// if the write failed, we try another connection from
+-			// the pool, until the write on a new connection fails.
+-			// failed writes to a pooled connection are normal when
+-			// the connection has been closed in the meantime.
+ 			if err == nil {
++				c.uploadRawPool.Put(conn)
+ 				break
+-			} else if newConnection {
++			}
++			_ = conn.Close()
++			// Failed writes to an old pooled connection can be retried; a failed
++			// fresh connection or response read must be reported to the stream.
++			if newConnection || !retryWrite {
+ 				return err
+ 			}
+ 		}
+-		c.uploadRawPool.Put(uploadConn)
+ 	}
+ 	return nil
+ }
+diff --git a/transport/v2rayxhttp/client_lifecycle_test.go b/transport/v2rayxhttp/client_lifecycle_test.go
+new file mode 100644
+index 0000000..8d21b9a
+--- /dev/null
++++ b/transport/v2rayxhttp/client_lifecycle_test.go
+@@ -0,0 +1,598 @@
++package xhttp
++
++import (
++	"context"
++	"errors"
++	"io"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	boxTLS "github.com/sagernet/sing-box/common/tls"
++	xbuf "github.com/sagernet/sing-box/common/xray/buf"
++	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/sing/common/logger"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++	"golang.org/x/net/http2"
++)
++
++func TestCanceledXHTTPDialReleasesLateTransport(t *testing.T) {
++	for _, ignoreCancellation := range []bool{false, true} {
++		t.Run(map[bool]string{false: "cooperative dialer", true: "late successful dialer"}[ignoreCancellation], func(t *testing.T) {
++			var requests atomic.Int64
++			h := newLifecycleHarness(t, "stream-one", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				requests.Add(1)
++				w.WriteHeader(200)
++				w.(http.Flusher).Flush()
++				<-r.Context().Done()
++			}))
++			gate := make(chan struct{})
++			var once sync.Once
++			release := func() { once.Do(func() { close(gate) }) }
++			defer release()
++			h.dialer.gate = gate
++			h.dialer.ignoreCancellation = ignoreCancellation
++			ctx, cancel := context.WithCancel(context.Background())
++			defer cancel()
++			result := make(chan lifecycleDialResult, 1)
++			go func() { conn, err := h.client.DialContext(ctx); result <- lifecycleDialResult{conn, err} }()
++			socket := h.dialer.waitSocket(t)
++			cancel()
++			_ = h.client.Close()
++			select {
++			case got := <-result:
++				if got.conn != nil {
++					got.conn.Close()
++				}
++				if !errors.Is(got.err, context.Canceled) {
++					t.Errorf("dial = %v, want caller cancellation", got.err)
++				}
++			case <-time.After(150 * time.Millisecond):
++				// Always release and collect the worker before failing the regression.
++				release()
++				got := <-result
++				if got.conn != nil {
++					got.conn.Close()
++				}
++				t.Fatalf("canceled dial stayed blocked: usage=%d, transportClosed=%v", h.xmux.GetOpenUsage(), h.http.IsClosed())
++			}
++			if got := h.xmux.GetOpenUsage(); got != 0 {
++				t.Errorf("failed dial retained xmux usage=%d", got)
++			}
++			release()
++			select {
++			case <-socket.closed:
++			case <-time.After(time.Second):
++				t.Fatal("late transport was not closed")
++			}
++			time.Sleep(120 * time.Millisecond)
++			if got := socket.written.Load(); got != 0 {
++				t.Errorf("canceled late dial wrote %d bytes after retirement", got)
++			}
++			if got := requests.Load(); got != 0 {
++				t.Errorf("canceled late dial sent %d HTTP requests", got)
++			}
++		})
++	}
++}
++
++func TestXHTTPDialFailureReleasesUsage(t *testing.T) {
++	h := newLifecycleHarness(t, "stream-one", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
++	h.dialer.failure = errors.New("synthetic dial failure")
++	conn, err := h.client.DialContext(context.Background())
++	if conn != nil {
++		conn.Close()
++	}
++	if err == nil {
++		t.Fatal("expected dial failure")
++	}
++	if got := h.xmux.GetOpenUsage(); got != 0 {
++		t.Fatalf("failed dial retained xmux usage=%d", got)
++	}
++}
++
++func TestXHTTPEstablishedStreamSurvivesCallerCancellation(t *testing.T) {
++	h := newLifecycleHarness(t, "stream-one", http.HandlerFunc(lifecycleEcho))
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	conn, err := h.client.DialContext(ctx)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer conn.Close()
++	lifecycleExchange(t, conn, "before")
++	cancel()
++	lifecycleExchange(t, conn, "after")
++	if h.http.IsClosed() {
++		t.Fatal("caller cancellation closed an established transport")
++	}
++}
++
++func TestCanceledXHTTPDialPreservesSharedStream(t *testing.T) {
++	h := newLifecycleHarness(t, "stream-one", http.HandlerFunc(lifecycleEcho))
++	active, err := h.client.DialContext(context.Background())
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer active.Close()
++	lifecycleExchange(t, active, "before")
++	ctx, cancel := context.WithCancel(context.Background())
++	cancel()
++	aborted, err := h.client.DialContext(ctx)
++	if aborted != nil {
++		aborted.Close()
++	}
++	if !errors.Is(err, context.Canceled) {
++		t.Errorf("canceled sibling dial = %v", err)
++	}
++	lifecycleExchange(t, active, "after")
++	if h.http.IsClosed() {
++		t.Fatal("canceled sibling closed the shared transport")
++	}
++	if got := h.xmux.GetOpenUsage(); got != 1 {
++		t.Fatalf("shared transport usage=%d, want one live stream", got)
++	}
++}
++
++func TestClosingXHTTPStreamCancelsOnlyOwnedPosts(t *testing.T) {
++	type post struct {
++		body string
++		done <-chan struct{}
++	}
++	posts := make(chan post, 4)
++	h := newLifecycleHarness(t, "packet-up", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if r.Method == "POST" {
++			body, err := io.ReadAll(r.Body)
++			if err != nil {
++				return
++			}
++			posts <- post{string(body), r.Context().Done()}
++		} else {
++			w.WriteHeader(200)
++			w.(http.Flusher).Flush()
++		}
++		<-r.Context().Done()
++	}))
++	first, err := h.client.DialContext(context.Background())
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer first.Close()
++	second, err := h.client.DialContext(context.Background())
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer second.Close()
++	if _, err = first.Write([]byte("first")); err != nil {
++		t.Fatal(err)
++	}
++	if _, err = second.Write([]byte("second")); err != nil {
++		t.Fatal(err)
++	}
++	observed := map[string]<-chan struct{}{}
++	for len(observed) < 2 {
++		select {
++		case p := <-posts:
++			observed[p.body] = p.done
++		case <-time.After(time.Second):
++			t.Fatal("POST did not reach server")
++		}
++	}
++	_ = first.Close()
++	select {
++	case <-observed["first"]:
++	case <-time.After(200 * time.Millisecond):
++		t.Fatal("closed stream retained its stalled POST")
++	}
++	select {
++	case <-observed["second"]:
++		t.Fatal("closing one stream canceled its sibling's POST")
++	default:
++	}
++	if h.http.IsClosed() {
++		t.Fatal("per-stream cancellation reset the shared HTTP transport")
++	}
++	if got := h.xmux.GetOpenUsage(); got != 1 {
++		t.Fatalf("shared transport usage=%d, want one live stream", got)
++	}
++	_ = second.Close()
++	select {
++	case <-observed["second"]:
++	case <-time.After(time.Second):
++		t.Fatal("second POST did not close with its owner")
++	}
++}
++
++func TestCanceledXHTTPStreamUpClosesPartialDownload(t *testing.T) {
++	downloadStarted := make(chan (<-chan struct{}), 1)
++	download := newLifecycleHarness(t, "stream-one", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		w.WriteHeader(200)
++		w.(http.Flusher).Flush()
++		downloadStarted <- r.Context().Done()
++		<-r.Context().Done()
++	}))
++	upload := newLifecycleHarness(t, "stream-up", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
++	upload.client.getHTTPClient2 = download.client.getHTTPClient
++	upload.client.baseRequestURL2 = download.client.baseRequestURL
++	upload.client.xmuxManager2 = download.client.xmuxManager
++	gate := make(chan struct{})
++	var once sync.Once
++	release := func() { once.Do(func() { close(gate) }) }
++	defer release()
++	upload.dialer.gate = gate
++	upload.dialer.ignoreCancellation = true
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	result := make(chan lifecycleDialResult, 1)
++	go func() { conn, err := upload.client.DialContext(ctx); result <- lifecycleDialResult{conn, err} }()
++	socket := upload.dialer.waitSocket(t)
++	var downloadDone <-chan struct{}
++	select {
++	case downloadDone = <-downloadStarted:
++	case <-time.After(time.Second):
++		t.Fatal("download request never reached server")
++	}
++	cancel()
++	select {
++	case got := <-result:
++		if got.conn != nil {
++			got.conn.Close()
++		}
++		if !errors.Is(got.err, context.Canceled) {
++			t.Fatalf("stream-up dial = %v", got.err)
++		}
++	case <-time.After(time.Second):
++		t.Fatal("stream-up dial ignored cancellation")
++	}
++	select {
++	case <-downloadDone:
++	case <-time.After(time.Second):
++		t.Fatal("partial download survived canceled upload dial")
++	}
++	if upload.xmux.GetOpenUsage() != 0 || download.xmux.GetOpenUsage() != 0 {
++		t.Fatal("partial split connection retained xmux usage")
++	}
++	_ = upload.client.Close()
++	release()
++	select {
++	case <-socket.closed:
++	case <-time.After(time.Second):
++		t.Fatal("late upload socket stayed alive")
++	}
++	if socket.written.Load() != 0 {
++		t.Fatal("canceled late upload wrote to retired transport")
++	}
++}
++
++func TestCanceledXHTTPH1PostClosesOnlyBorrowedConnection(t *testing.T) {
++	opened := make(chan *lifecycleSocket, 2)
++	peers := make(chan net.Conn, 2)
++	dc := &DefaultDialerClient{
++		options: &option.V2RayXHTTPBaseOptions{}, httpVersion: "1.1", uploadRawPool: &sync.Pool{},
++		dialUploadConn: func(context.Context) (net.Conn, error) {
++			local, peer := net.Pipe()
++			conn := &lifecycleSocket{Conn: local, closed: make(chan struct{})}
++			opened <- conn
++			peers <- peer
++			return conn, nil
++		},
++	}
++	firstCtx, cancelFirst := context.WithCancel(context.Background())
++	defer cancelFirst()
++	first := make(chan error, 1)
++	go func() {
++		first <- dc.PostPacket(firstCtx, "http://unit.test/", "first", "0", xbuf.MultiBuffer{xbuf.FromBytes([]byte("payload"))})
++	}()
++	firstSocket := <-opened
++	defer firstSocket.Close()
++	defer (<-peers).Close()
++	secondCtx, cancelSecond := context.WithCancel(context.Background())
++	defer cancelSecond()
++	second := make(chan error, 1)
++	go func() {
++		second <- dc.PostPacket(secondCtx, "http://unit.test/", "second", "0", xbuf.MultiBuffer{xbuf.FromBytes([]byte("payload"))})
++	}()
++	secondSocket := <-opened
++	defer secondSocket.Close()
++	defer (<-peers).Close()
++	cancelFirst()
++	select {
++	case err := <-first:
++		if !errors.Is(err, context.Canceled) {
++			t.Fatalf("first POST = %v", err)
++		}
++	case <-time.After(time.Second):
++		t.Fatal("canceled HTTP/1 write stayed blocked")
++	}
++	select {
++	case <-firstSocket.closed:
++	default:
++		t.Fatal("canceled HTTP/1 borrow did not close")
++	}
++	select {
++	case <-secondSocket.closed:
++		t.Fatal("canceling one HTTP/1 POST closed another borrow")
++	default:
++	}
++	if dc.uploadRawPool.Get() != nil {
++		t.Fatal("canceled HTTP/1 connection returned to pool")
++	}
++	cancelSecond()
++	select {
++	case <-second:
++	case <-time.After(time.Second):
++		t.Fatal("second POST did not stop with its owner")
++	}
++}
++
++type lifecycleDialResult struct {
++	conn net.Conn
++	err  error
++}
++type lifecycleHarness struct {
++	client *Client
++	http   *DefaultDialerClient
++	xmux   *XmuxClient
++	dialer *lifecycleDialer
++}
++
++func newLifecycleHarness(t *testing.T, mode string, handler http.Handler, wrapTLS ...func(boxTLS.Config) boxTLS.Config) *lifecycleHarness {
++	t.Helper()
++	server := httptest.NewUnstartedServer(handler)
++	server.EnableHTTP2 = true
++	server.StartTLS()
++	t.Cleanup(server.Close)
++	dialer := &lifecycleDialer{Dialer: N.SystemDialer, opened: make(chan *lifecycleSocket, 16)}
++	tlsConfig, err := boxTLS.NewClient(context.Background(), logger.NOP(), "127.0.0.1", option.OutboundTLSOptions{Enabled: true, Insecure: true, ALPN: []string{"h2"}})
++	if err != nil {
++		t.Fatal(err)
++	}
++	if len(wrapTLS) != 0 {
++		tlsConfig = wrapTLS[0](tlsConfig)
++	}
++	transport, err := NewClient(context.Background(), logger.NOP(), dialer, M.SocksaddrFromNet(server.Listener.Addr()), option.V2RayXHTTPOptions{Mode: mode}, tlsConfig)
++	if err != nil {
++		t.Fatal(err)
++	}
++	client := transport.(*Client)
++	httpClient, xmux := client.getHTTPClient()
++	dc := httpClient.(*DefaultDialerClient)
++	dc.client.Transport.(*http2.Transport).ReadIdleTimeout = 50 * time.Millisecond
++	t.Cleanup(func() { _ = client.Close(); dc.Close() })
++	return &lifecycleHarness{client, dc, xmux, dialer}
++}
++func lifecycleEcho(w http.ResponseWriter, r *http.Request) {
++	w.WriteHeader(200)
++	w.(http.Flusher).Flush()
++	data := make([]byte, 64)
++	for {
++		n, err := r.Body.Read(data)
++		if n > 0 {
++			_, _ = w.Write(data[:n])
++			w.(http.Flusher).Flush()
++		}
++		if err != nil {
++			return
++		}
++	}
++}
++func lifecycleExchange(t *testing.T, conn net.Conn, payload string) {
++	t.Helper()
++	result := make(chan error, 1)
++	go func() {
++		_, err := conn.Write([]byte(payload))
++		if err == nil {
++			data := make([]byte, len(payload))
++			_, err = io.ReadFull(conn, data)
++			if err == nil && string(data) != payload {
++				err = errors.New("echo mismatch")
++			}
++		}
++		result <- err
++	}()
++	select {
++	case err := <-result:
++		if err != nil {
++			t.Fatal(err)
++		}
++	case <-time.After(time.Second):
++		t.Fatal("stream exchange stalled")
++	}
++}
++
++type lifecycleDialer struct {
++	N.Dialer
++	gate               <-chan struct{}
++	ignoreCancellation bool
++	failure            error
++	opened             chan *lifecycleSocket
++}
++
++func (d *lifecycleDialer) DialContext(ctx context.Context, network string, address M.Socksaddr) (net.Conn, error) {
++	if d.failure != nil {
++		return nil, d.failure
++	}
++	raw, err := d.Dialer.DialContext(ctx, network, address)
++	if err != nil {
++		return nil, err
++	}
++	socket := &lifecycleSocket{Conn: raw, closed: make(chan struct{})}
++	d.opened <- socket
++	if d.gate != nil {
++		if d.ignoreCancellation {
++			<-d.gate
++		} else {
++			select {
++			case <-d.gate:
++			case <-ctx.Done():
++				socket.Close()
++				return nil, ctx.Err()
++			}
++		}
++	}
++	return socket, nil
++}
++func (d *lifecycleDialer) waitSocket(t *testing.T) *lifecycleSocket {
++	t.Helper()
++	select {
++	case socket := <-d.opened:
++		return socket
++	case <-time.After(time.Second):
++		t.Fatal("dial did not open a socket")
++		return nil
++	}
++}
++
++type lifecycleSocket struct {
++	net.Conn
++	closed  chan struct{}
++	once    sync.Once
++	written atomic.Int64
++}
++
++func (c *lifecycleSocket) Close() error {
++	err := c.Conn.Close()
++	c.once.Do(func() { close(c.closed) })
++	return err
++}
++func (c *lifecycleSocket) Write(p []byte) (int, error) {
++	n, err := c.Conn.Write(p)
++	c.written.Add(int64(n))
++	return n, err
++}
++
++func TestCanceledXHTTPDialClosesTransportBeforePoolRegistration(t *testing.T) {
++	entered, release := make(chan struct{}), make(chan struct{})
++	var releaseOnce sync.Once
++	unblock := func() { releaseOnce.Do(func() { close(release) }) }
++	defer unblock()
++	var requests atomic.Int64
++	h := newLifecycleHarness(t, "stream-one", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		requests.Add(1)
++		w.WriteHeader(200)
++		w.(http.Flusher).Flush()
++		<-r.Context().Done()
++	}), func(config boxTLS.Config) boxTLS.Config {
++		return &lifecycleGatedTLSConfig{Config: config, entered: entered, release: release}
++	})
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	result := make(chan lifecycleDialResult, 1)
++	go func() { conn, err := h.client.DialContext(ctx); result <- lifecycleDialResult{conn, err} }()
++	socket := h.dialer.waitSocket(t)
++	select {
++	case <-entered:
++	case <-time.After(time.Second):
++		t.Fatal("HTTP/2 connection did not reach pool-registration gate")
++	}
++	before := socket.written.Load()
++	cancel()
++	_ = h.client.Close()
++	select {
++	case got := <-result:
++		if got.conn != nil {
++			got.conn.Close()
++		}
++		if !errors.Is(got.err, context.Canceled) {
++			t.Fatalf("dial = %v", got.err)
++		}
++	case <-time.After(time.Second):
++		t.Fatal("dial did not cancel")
++	}
++	unblock()
++	select {
++	case <-socket.closed:
++	case <-time.After(200 * time.Millisecond):
++		t.Error("retired transport registered a late live HTTP/2 connection")
++	}
++	if delta := socket.written.Load() - before; delta != 0 {
++		t.Errorf("retired connection wrote %d bytes after canceled handoff", delta)
++	}
++	if requests.Load() != 0 {
++		t.Error("retired connection sent a late HTTP request")
++	}
++}
++
++type lifecycleGatedTLSConfig struct {
++	boxTLS.Config
++	entered chan struct{}
++	release <-chan struct{}
++}
++
++func (c *lifecycleGatedTLSConfig) Client(conn net.Conn) (boxTLS.Conn, error) {
++	tlsConn, err := c.Config.Client(conn)
++	if err != nil {
++		return nil, err
++	}
++	return &lifecycleGatedTLSConn{Conn: tlsConn, entered: c.entered, release: c.release}, nil
++}
++
++type lifecycleGatedTLSConn struct {
++	boxTLS.Conn
++	entered chan struct{}
++	release <-chan struct{}
++	once    sync.Once
++}
++
++func (c *lifecycleGatedTLSConn) Write(p []byte) (int, error) {
++	c.once.Do(func() { close(c.entered); <-c.release })
++	return c.Conn.Write(p)
++}
++
++func TestXHTTPDialPreservesCallerDeadline(t *testing.T) {
++	h := newLifecycleHarness(t, "stream-one", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
++	gate := make(chan struct{})
++	h.dialer.gate = gate
++	defer close(gate)
++	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
++	defer cancel()
++	conn, err := h.client.DialContext(ctx)
++	if conn != nil {
++		conn.Close()
++	}
++	if !errors.Is(err, context.DeadlineExceeded) {
++		t.Fatalf("dial = %v, want original caller deadline", err)
++	}
++	if h.xmux.GetOpenUsage() != 0 {
++		t.Fatal("timed-out dial retained xmux usage")
++	}
++}
++
++func TestXHTTPClientTracksOnlyLiveSockets(t *testing.T) {
++	h := newLifecycleHarness(t, "stream-one", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
++	first, err := h.http.dialUploadConn(context.Background())
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer first.Close()
++	_ = h.dialer.waitSocket(t)
++	second, err := h.http.dialUploadConn(context.Background())
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer second.Close()
++	secondSocket := h.dialer.waitSocket(t)
++	_ = first.Close()
++	h.http.mtx.RLock()
++	tracked := len(h.http.connections)
++	h.http.mtx.RUnlock()
++	if tracked != 1 {
++		t.Fatalf("closed TLS socket retained in registry: live entries=%d", tracked)
++	}
++	select {
++	case <-secondSocket.closed:
++		t.Fatal("closing one TLS socket closed another")
++	default:
++	}
++	h.http.Close()
++	select {
++	case <-secondSocket.closed:
++	default:
++		t.Fatal("retirement missed a TLS socket outside the HTTP pool")
++	}
++}
+diff --git a/transport/v2rayxhttp/registry_gc_test.go b/transport/v2rayxhttp/registry_gc_test.go
+new file mode 100644
+index 0000000..fa8651f
+--- /dev/null
++++ b/transport/v2rayxhttp/registry_gc_test.go
+@@ -0,0 +1,34 @@
++package xhttp
++
++import (
++	"net"
++	"net/http"
++	"runtime"
++	"sync"
++	"testing"
++	"weak"
++)
++
++func TestXHTTPRegistryDoesNotRetainDroppedPoolConnections(t *testing.T) {
++	client := &DefaultDialerClient{client: &http.Client{Transport: &http.Transport{}}, uploadRawPool: &sync.Pool{}}
++	defer client.Close()
++	raw, peer := net.Pipe()
++	defer raw.Close()
++	defer peer.Close()
++	reference := func() weak.Pointer[trackedClientConn] {
++		conn, err := client.trackConn(raw)
++		if err != nil {
++			t.Fatal(err)
++		}
++		client.uploadRawPool.Put(NewH1Conn(conn))
++		return weak.Make(conn.(*trackedClientConn))
++	}()
++	// Two collections clear both sync.Pool's current and victim caches. The
++	// retirement registry must not make an otherwise abandoned socket live.
++	runtime.GC()
++	runtime.GC()
++	if reference.Value() != nil {
++		t.Fatal("retirement registry retained a connection dropped by sync.Pool")
++	}
++	runtime.KeepAlive(client)
++}

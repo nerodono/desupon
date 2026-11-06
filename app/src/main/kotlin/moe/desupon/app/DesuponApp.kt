@@ -12,7 +12,7 @@ import moe.desupon.vpn.di.serviceModule
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.context.startKoin
 
-class DesuponApp : Application() {
+open class DesuponApp : Application() {
     override fun onCreate() {
         super.onCreate()
         val koin = startKoin {

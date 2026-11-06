@@ -181,6 +181,43 @@ class StagedProbeBrainTest {
     }
 
     @Test
+    fun `network changes with the screen off defer pool rescue until the screen returns`() = runTest {
+        val current = Nodes.ss("current")
+        val spare = Nodes.ss("spare")
+        val h = Harness(this, listOf(current, spare))
+        h.alive(current, spare)
+        h.connectOn(WIFI)
+        h.assertOn(current)
+        val pools = h.prober.poolRequests.size
+        val live = h.prober.live.size
+        h.kill(current, spare)
+        h.brain.onScreenChanged(false)
+        runCurrent()
+
+        for (network in listOf(WIFI_B, CELL)) {
+            h.brain.onEvent(netEvent(network))
+            runCurrent()
+            assertIs<ConnState.Degraded>(h.brain.state.value)
+            assertEquals(pools, h.prober.poolRequests.size, "a network change must not sweep the pool while asleep")
+        }
+        assertTrue(h.prober.live.size > live, "loaded nodes still get a recovery check")
+        advance(BrainConfig().retryMaxMs)
+        assertEquals(pools, h.prober.poolRequests.size)
+
+        val gate = CompletableDeferred<Unit>()
+        h.prober.poolGate = gate
+        h.brain.onScreenChanged(true)
+        runCurrent()
+        assertTrue(h.prober.poolRequests.size > pools)
+
+        // A server comes back during the deferred rescue sweep.
+        h.alive(spare)
+        gate.complete(Unit)
+        runCurrent()
+        h.assertOn(spare)
+    }
+
+    @Test
     fun `off-tunnel UI probe covers the top-ranked nodes plus the chosen country`() = runTest {
         val nl = (1..30).map { Nodes.ss("nl$it", country = "NL") }
         val de = (1..3).map { Nodes.ss("de$it", country = "DE") }

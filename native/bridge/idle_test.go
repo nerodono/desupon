@@ -30,68 +30,13 @@ func TestLiveChecksRespectQUICIdlePolicy(t *testing.T) {
 	for _, throughput := range []bool{false, true} {
 		for _, selected := range []bool{false, true} {
 			t.Run(fmt.Sprintf("throughput=%v/selected=%v", throughput, selected), func(t *testing.T) {
-				requests := make(chan string, 2)
-				fixture := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					requests <- r.RemoteAddr
-					if throughput {
-						_, _ = w.Write([]byte(strings.Repeat("x", 1024)))
-					} else {
-						w.WriteHeader(http.StatusNoContent)
-					}
-				}))
-				t.Cleanup(fixture.Close)
-				probeRootPool = x509.NewCertPool()
-				probeRootPool.AddCert(fixture.Certificate())
-				t.Cleanup(func() { probeRootPool = nil })
-
-				// The same test certificate serves the local Hysteria2 server and its HTTPS destination.
-				certificate := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: fixture.Certificate().Raw})
-				key, err := x509.MarshalPKCS8PrivateKey(fixture.TLS.Certificates[0].PrivateKey)
-				if err != nil {
-					t.Fatal(err)
-				}
-				tlsJSON, err := json.Marshal(map[string]any{
-					"enabled": true, "certificate": string(certificate),
-					"key": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key})),
-				})
-				if err != nil {
-					t.Fatal(err)
-				}
-				listener, err := net.ListenPacket("udp", "127.0.0.1:0")
-				if err != nil {
-					t.Fatal(err)
-				}
-				port := listener.LocalAddr().(*net.UDPAddr).Port
-				_ = listener.Close()
-				startBox(t, fmt.Sprintf(`{
-  "log": {"level": "error"},
-  "inbounds": [{"type": "hysteria2", "listen": "127.0.0.1", "listen_port": %d,
-    "users": [{"name": "test", "password": "synthetic"}], "tls": %s}],
-  "outbounds": [{"type": "direct", "tag": "direct"}]
-}`, port, tlsJSON))
-				chosen := "direct"
-				if selected {
-					chosen = "hy2"
-				}
-				client := startBox(t, fmt.Sprintf(`{
-  "log": {"level": "error"},
-  "outbounds": [
-    {"type": "selector", "tag": "proxy", "outbounds": ["direct", "hy2"], "default": %q},
-    {"type": "hysteria2", "tag": "hy2", "server": "127.0.0.1", "server_port": %d,
-      "password": "synthetic", "tls": {"enabled": true, "insecure": true}, "detour": "capture"},
-    {"type": "probe-socket-capture", "tag": "capture"},
-    {"type": "direct", "tag": "direct"}
-  ],
-  "route": {"final": "proxy"}
-}`, chosen, port))
-				dialer, _ := client.Outbound().Outbound("hy2")
-				capture, _ := client.Outbound().Outbound("capture")
+				dialer, url, capture, requests := liveQUICFixture(t, selected, throughput)
 				if throughput {
-					if r := throughputHTTP(context.Background(), dialer, fixture.URL, 1024, 5*time.Second); !r.OK || r.Bytes != 1024 {
+					if r := throughputHTTP(context.Background(), dialer, url, 1024, 5*time.Second); !r.OK || r.Bytes != 1024 {
 						t.Fatalf("throughput = %+v", r)
 					}
 				} else {
-					if r := probeHTTP(context.Background(), dialer, fixture.URL, 5*time.Second); !r.OK || !r.Warm {
+					if r := probeHTTP(context.Background(), dialer, url, 5*time.Second); !r.OK || !r.Warm {
 						t.Fatalf("probe = %+v, want success and a warm measurement", r)
 					}
 					first, second := <-requests, <-requests
@@ -99,7 +44,7 @@ func TestLiveChecksRespectQUICIdlePolicy(t *testing.T) {
 						t.Fatalf("warm probe redialed HTTPS: %s then %s", first, second)
 					}
 				}
-				opened := capture.(*probeSocketCapture).opened
+				opened := capture.opened
 				var conn *capturedProbeSocket
 				select {
 				case conn = <-opened:
@@ -129,6 +74,121 @@ func TestLiveChecksRespectQUICIdlePolicy(t *testing.T) {
 	}
 }
 
+// A timed-out live check must not leave its detached QUIC handshake running on a spare node.
+// Selected nodes retain their background dial so the next request can reuse it.
+func TestCanceledLiveCheckRespectsQUICIdlePolicy(t *testing.T) {
+	for _, selected := range []bool{false, true} {
+		for _, cancelEarly := range []bool{false, true} {
+			t.Run(fmt.Sprintf("selected=%v/cancel=%v", selected, cancelEarly), func(t *testing.T) {
+				dialer, url, capture, _ := liveQUICFixture(t, selected, false)
+				gate := make(chan struct{})
+				capture.returnGate = gate
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				result := make(chan probeNodeResult, 1)
+				go func() { result <- probeHTTP(ctx, dialer, url, 200*time.Millisecond) }()
+				var conn *capturedProbeSocket
+				select {
+				case conn = <-capture.opened:
+				case <-time.After(time.Second):
+					t.Fatal("check never opened its transport")
+				}
+				if cancelEarly {
+					cancel()
+				}
+				select {
+				case r := <-result:
+					if r.OK {
+						t.Fatal("check passed before its handshake could complete")
+					}
+				case <-time.After(time.Second):
+					t.Fatal("check did not respect its cancellation or deadline")
+				}
+				close(gate)
+				if selected {
+					if r := probeHTTP(context.Background(), dialer, url, 5*time.Second); !r.OK {
+						t.Fatalf("selected node could not reuse its delayed handshake: %+v", r)
+					}
+					select {
+					case <-conn.closed:
+						t.Fatal("canceling one check closed the selected node's transport")
+					case <-capture.opened:
+						t.Fatal("selected node redialed instead of reusing its pending handshake")
+					default:
+					}
+				} else {
+					select {
+					case <-conn.closed:
+					case <-time.After(time.Second):
+						t.Fatal("unselected node retained a QUIC transport after its only check timed out")
+					}
+				}
+			})
+		}
+	}
+}
+
+func liveQUICFixture(t *testing.T, selected, throughput bool) (adapter.Outbound, string, *probeSocketCapture, <-chan string) {
+	t.Helper()
+	requests := make(chan string, 8)
+	fixture := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- r.RemoteAddr
+		if throughput {
+			_, _ = w.Write([]byte(strings.Repeat("x", 1024)))
+		} else {
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	t.Cleanup(fixture.Close)
+	probeRootPool = x509.NewCertPool()
+	probeRootPool.AddCert(fixture.Certificate())
+	t.Cleanup(func() { probeRootPool = nil })
+
+	// The same test certificate serves the local Hysteria2 server and its HTTPS destination.
+	certificate := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: fixture.Certificate().Raw})
+	key, err := x509.MarshalPKCS8PrivateKey(fixture.TLS.Certificates[0].PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tlsJSON, err := json.Marshal(map[string]any{
+		"enabled": true, "certificate": string(certificate),
+		"key": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key})),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.LocalAddr().(*net.UDPAddr).Port
+	_ = listener.Close()
+	startBox(t, fmt.Sprintf(`{
+  "log": {"level": "error"},
+  "inbounds": [{"type": "hysteria2", "listen": "127.0.0.1", "listen_port": %d,
+    "users": [{"name": "test", "password": "synthetic"}], "tls": %s}],
+  "outbounds": [{"type": "direct", "tag": "direct"}]
+}`, port, tlsJSON))
+	chosen := "direct"
+	if selected {
+		chosen = "hy2"
+	}
+	client := startBox(t, fmt.Sprintf(`{
+  "log": {"level": "error"},
+  "outbounds": [
+    {"type": "selector", "tag": "proxy", "outbounds": ["direct", "hy2"], "default": %q},
+    {"type": "hysteria2", "tag": "hy2", "server": "127.0.0.1", "server_port": %d,
+      "password": "synthetic", "tls": {"enabled": true, "insecure": true}, "detour": "capture"},
+    {"type": "probe-socket-capture", "tag": "capture"},
+    {"type": "direct", "tag": "direct"}
+  ],
+  "route": {"final": "proxy"}
+}`, chosen, port))
+	dialer, _ := client.Outbound().Outbound("hy2")
+	capture, _ := client.Outbound().Outbound("capture")
+	return dialer, fixture.URL, capture.(*probeSocketCapture), requests
+}
+
 func init() {
 	include.RegisterExternalOutbound(func(registry *outbound.Registry) {
 		outbound.Register[option.DialerOptions](registry, "probe-socket-capture", newProbeSocketCapture)
@@ -138,7 +198,8 @@ func init() {
 // This direct detour observes the real QUIC UDP socket without replacing the protocol client.
 type probeSocketCapture struct {
 	outbound.Adapter
-	opened chan *capturedProbeSocket
+	opened     chan *capturedProbeSocket
+	returnGate <-chan struct{}
 }
 
 func newProbeSocketCapture(_ context.Context, _ adapter.Router, _ log.ContextLogger, tag string, options option.DialerOptions) (adapter.Outbound, error) {
@@ -155,6 +216,14 @@ func (c *probeSocketCapture) DialContext(ctx context.Context, network string, de
 	}
 	captured := &capturedProbeSocket{Conn: conn, closed: make(chan struct{})}
 	c.opened <- captured
+	if c.returnGate != nil {
+		select {
+		case <-c.returnGate:
+		case <-ctx.Done():
+			_ = captured.Close()
+			return nil, ctx.Err()
+		}
+	}
 	return captured, nil
 }
 

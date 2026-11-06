@@ -1,0 +1,1458 @@
+diff --git a/tuic/client.go b/tuic/client.go
+index 4c97bb6..fe9625d 100644
+--- a/tuic/client.go
++++ b/tuic/client.go
+@@ -86,6 +86,9 @@ func NewClient(options ClientOptions) (*Client, error) {
+ }
+ 
+ func (c *Client) offer(ctx context.Context) (*clientQUICConnection, error) {
++	if err := ctx.Err(); err != nil {
++		return nil, err
++	}
+ 	c.connAccess.Lock()
+ 	conn := c.conn
+ 	if conn != nil && conn.active() {
+@@ -94,13 +97,9 @@ func (c *Client) offer(ctx context.Context) (*clientQUICConnection, error) {
+ 	}
+ 	pending := c.pending
+ 	if pending != nil {
++		pending.waiters++
+ 		c.connAccess.Unlock()
+-		select {
+-		case <-pending.done:
+-			return pending.conn, pending.err
+-		case <-ctx.Done():
+-			return nil, ctx.Err()
+-		}
++		return c.waitOffer(ctx, pending)
+ 	}
+ 	// A pending offer is shared by concurrent callers. Do not derive offerCtx
+ 	// from the foreground request ctx: a timed-out request must stop waiting for
+@@ -113,22 +112,60 @@ func (c *Client) offer(ctx context.Context) (*clientQUICConnection, error) {
+ 	}
+ 	offerCtx, cancel := context.WithCancelCause(offerCtx)
+ 	pending = &clientOffer{
+-		done:   make(chan struct{}),
+-		cancel: cancel,
++		done:    make(chan struct{}),
++		cancel:  cancel,
++		waiters: 1,
+ 	}
+ 	c.pending = pending
+ 	c.connAccess.Unlock()
+ 
+ 	go c.completeOffer(pending, offerCtx)
+ 
++	return c.waitOffer(ctx, pending)
++}
++
++// A selected node keeps its shared background dial. An unselected node has no
++// reason to retain a session after every caller abandoned the handshake.
++func (c *Client) waitOffer(ctx context.Context, pending *clientOffer) (*clientQUICConnection, error) {
+ 	select {
+ 	case <-pending.done:
+-		return pending.conn, pending.err
++		c.connAccess.Lock()
++		pending.waiters--
++		conn, err := pending.conn, pending.err
++		if err == nil {
++			pending.claimed = true
++		}
++		c.connAccess.Unlock()
++		return conn, err
+ 	case <-ctx.Done():
++		c.abandonOffer(pending, ctx.Err())
+ 		return nil, ctx.Err()
+ 	}
+ }
+ 
++func (c *Client) abandonOffer(pending *clientOffer, cause error) {
++	c.connAccess.Lock()
++	pending.waiters--
++	discard := pending.waiters == 0 && !pending.claimed && c.closeIdle.Load()
++	conn := pending.conn
++	if discard {
++		pending.discarded = true
++		pending.cause = cause
++		if c.pending == pending {
++			c.pending = nil
++		}
++	}
++	c.connAccess.Unlock()
++	if discard {
++		pending.cancel(cause)
++		if conn != nil {
++			// A newer caller may have acquired the published c.conn without
++			// waiting on this offer. Keep it referenced if it is already in use.
++			conn.closeIfUnused()
++		}
++	}
++}
++
+ func (c *Client) offerWithStream(ctx context.Context) (*clientQUICConnection, error) {
+ 	for {
+ 		conn, err := c.offer(ctx)
+@@ -263,10 +300,12 @@ func (c *Client) DialConn(ctx context.Context, destination M.Socksaddr) (net.Con
+ }
+ 
+ func (c *Client) ListenPacket(ctx context.Context) (net.PacketConn, error) {
+-	conn, err := c.offer(ctx)
++	conn, err := c.offerWithStream(ctx)
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	// Hold a reference until the UDP session is registered against idle cleanup.
++	defer conn.releaseStream(false)
+ 	var sessionID uint16
+ 	clientPacketConn := newUDPPacketConn(c.ctx, conn.quicConn, c.udpStream, false, func() {
+ 		conn.releaseUDPSession(sessionID)
+@@ -275,6 +314,7 @@ func (c *Client) ListenPacket(ctx context.Context) (net.PacketConn, error) {
+ 	select {
+ 	case <-conn.connDone:
+ 		conn.access.Unlock()
++		clientPacketConn.cancel(conn.connErr)
+ 		return nil, E.Errors(conn.connErr, os.ErrClosed)
+ 	default:
+ 	}
+@@ -316,7 +356,18 @@ func (c *Client) SetKeepIdleConnections(keep bool) {
+ func (c *Client) CloseIdleConnections() {
+ 	c.connAccess.Lock()
+ 	conn := c.conn
++	pending := c.pending
++	if pending != nil && pending.waiters == 0 && !pending.claimed {
++		pending.discarded = true
++		pending.cause = os.ErrClosed
++		c.pending = nil
++	} else {
++		pending = nil
++	}
+ 	c.connAccess.Unlock()
++	if pending != nil {
++		pending.cancel(os.ErrClosed)
++	}
+ 	if conn == nil {
+ 		return
+ 	}
+@@ -335,6 +386,10 @@ type clientOffer struct {
+ 	err       error
+ 	discarded bool
+ 	cause     error
++	// Guarded by connAccess; claimed prevents another canceled waiter from
++	// discarding a connection already handed to a successful caller.
++	waiters int
++	claimed bool
+ }
+ 
+ type clientQUICConnection struct {
+@@ -421,6 +476,15 @@ func (c *clientQUICConnection) closeWithError(err error) {
+ 	c.closeTransport()
+ }
+ 
++func (c *clientQUICConnection) closeIfUnused() {
++	c.access.Lock()
++	closed := c.streams == 0 && len(c.udpConnMap) == 0 && c.markClosedLocked(os.ErrClosed)
++	c.access.Unlock()
++	if closed {
++		c.closeTransport()
++	}
++}
++
+ func (c *clientQUICConnection) closeTransport() {
+ 	_ = c.quicConn.CloseWithError(0, "")
+ 	_ = c.rawConn.Close()
+diff --git a/tuic/pending_idle_test.go b/tuic/pending_idle_test.go
+new file mode 100644
+index 0000000..b9f837d
+--- /dev/null
++++ b/tuic/pending_idle_test.go
+@@ -0,0 +1,420 @@
++package tuic
++
++import (
++	"context"
++	"crypto/ecdsa"
++	"crypto/elliptic"
++	"crypto/rand"
++	"crypto/tls"
++	"crypto/x509"
++	"crypto/x509/pkix"
++	"errors"
++	"fmt"
++	"io"
++	"math/big"
++	"net"
++	"os"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing/common/logger"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++	aTLS "github.com/sagernet/sing/common/tls"
++)
++
++func TestCanceledPendingOfferRespectsIdlePolicy(t *testing.T) {
++	for _, selected := range []bool{false, true} {
++		for _, cancelEarly := range []bool{false, true} {
++			t.Run(fmt.Sprintf("selected=%v/cancel=%v", selected, cancelEarly), func(t *testing.T) {
++				h := newPendingIdleHarness(t)
++				h.client.SetKeepIdleConnections(selected)
++				dialer := newPendingIdleDialer()
++				h.client.dialer = dialer
++				ctx, cancel := context.WithTimeout(h.ctx, 200*time.Millisecond)
++				defer cancel()
++				result := make(chan error, 1)
++				go func() {
++					conn, err := h.client.DialConn(ctx, M.ParseSocksaddr("echo.invalid:80"))
++					if conn != nil {
++						_ = conn.Close()
++					}
++					result <- err
++				}()
++				socket := dialer.waitSocket(t)
++				if cancelEarly {
++					cancel()
++				}
++				select {
++				case err := <-result:
++					if !errors.Is(err, ctx.Err()) || err == nil {
++						t.Fatalf("dial = %v, want cancellation or deadline", err)
++					}
++				case <-time.After(time.Second):
++					t.Fatal("dial ignored its caller's cancellation")
++				}
++				close(dialer.gate)
++				if selected {
++					conn := h.dial(t)
++					defer conn.Close()
++					echoPendingStream(t, conn)
++					select {
++					case <-socket.closed:
++						t.Fatal("selected session closed after one canceled request")
++					case <-dialer.opened:
++						t.Fatal("selected node redialed instead of reusing its pending handshake")
++					default:
++					}
++				} else {
++					select {
++					case <-socket.closed:
++					case <-time.After(time.Second):
++						t.Fatal("unselected node retained a transport after its only caller canceled")
++					}
++				}
++			})
++		}
++	}
++}
++
++func TestCanceledPublishedOfferKeepsActiveConnection(t *testing.T) {
++	h := newPendingIdleHarness(t)
++	h.client.SetKeepIdleConnections(false)
++	first := h.dial(t)
++	defer first.Close()
++	conn := first.(*clientConn).parent
++	// Publication clears c.pending before waitOffer returns. A new caller can
++	// already have acquired this session through offer's c.conn fast path.
++	pending := &clientOffer{conn: conn, waiters: 1, cancel: func(error) {}}
++	h.client.abandonOffer(pending, context.Canceled)
++	if h.client.conn != conn {
++		t.Fatal("canceled old waiter orphaned the new caller's active session")
++	}
++	h.client.SetKeepIdleConnections(true)
++	second := h.dial(t)
++	defer second.Close()
++	if second.(*clientConn).parent != conn {
++		t.Fatal("next request redialed while the original session was still in use")
++	}
++	_ = first.SetDeadline(time.Now().Add(time.Second))
++	if _, err := first.Write([]byte("echo")); err != nil {
++		t.Fatal(err)
++	}
++	buffer := make([]byte, 4)
++	if _, err := io.ReadFull(first, buffer); err != nil || string(buffer) != "echo" {
++		t.Fatalf("original caller's stream = %q, %v", buffer, err)
++	}
++	_ = first.Close()
++	_ = second.Close()
++	if !conn.active() {
++		t.Fatal("selected node lost its idle session")
++	}
++	h.client.SetKeepIdleConnections(false)
++	if conn.active() {
++		t.Fatal("deselected idle session did not close")
++	}
++}
++
++func TestCanceledPublishedOfferClosesUnusedConnection(t *testing.T) {
++	h := newPendingIdleHarness(t)
++	h.client.SetKeepIdleConnections(false)
++	conn := h.offer(t)
++	// The handshake finished, but its only waiter canceled before taking a stream.
++	pending := &clientOffer{conn: conn, waiters: 1, cancel: func(error) {}}
++	h.client.abandonOffer(pending, context.Canceled)
++	if conn.active() {
++		t.Fatal("canceled waiter left its completed, unused session alive")
++	}
++	next := h.dial(t)
++	defer next.Close()
++	if next.(*clientConn).parent == conn {
++		t.Fatal("next request reused the closed session")
++	}
++}
++
++func TestIdlePendingOfferKeepsOtherWaiters(t *testing.T) {
++	h := newPendingIdleHarness(t)
++	h.client.SetKeepIdleConnections(false)
++	dialer := newPendingIdleDialer()
++	h.client.dialer = dialer
++	ctx, cancel := context.WithCancel(h.ctx)
++	defer cancel()
++	first := make(chan error, 1)
++	go func() {
++		conn, err := h.client.DialConn(ctx, M.ParseSocksaddr("echo.invalid:80"))
++		if conn != nil {
++			_ = conn.Close()
++		}
++		first <- err
++	}()
++	socket := dialer.waitSocket(t)
++	second := make(chan net.Conn, 1)
++	secondError := make(chan error, 1)
++	secondCtx, cancelSecond := context.WithTimeout(h.ctx, 5*time.Second)
++	defer cancelSecond()
++	go func() {
++		conn, err := h.client.DialConn(secondCtx, M.ParseSocksaddr("echo.invalid:80"))
++		secondError <- err
++		second <- conn
++	}()
++	deadline := time.Now().Add(time.Second)
++	for {
++		h.client.connAccess.Lock()
++		joined := h.client.pending != nil && h.client.pending.waiters == 2
++		h.client.connAccess.Unlock()
++		if joined {
++			break
++		}
++		if time.Now().After(deadline) {
++			t.Fatal("second caller did not join the pending handshake")
++		}
++		time.Sleep(time.Millisecond)
++	}
++	cancel()
++	if err := <-first; !errors.Is(err, context.Canceled) {
++		t.Fatalf("first dial = %v, want cancellation", err)
++	}
++	select {
++	case <-socket.closed:
++		t.Fatal("canceling one caller closed another caller's pending transport")
++	default:
++	}
++	close(dialer.gate)
++	if err := <-secondError; err != nil {
++		t.Fatal(err)
++	}
++	conn := <-second
++	defer conn.Close()
++	_ = conn.SetDeadline(time.Now().Add(time.Second))
++	if _, err := conn.Write([]byte("echo")); err != nil {
++		t.Fatal(err)
++	}
++	buffer := make([]byte, 4)
++	if _, err := io.ReadFull(conn, buffer); err != nil || string(buffer) != "echo" {
++		t.Fatalf("remaining caller's stream = %q, %v", buffer, err)
++	}
++	select {
++	case <-dialer.opened:
++		t.Fatal("remaining caller opened a second transport")
++	default:
++	}
++	_ = conn.Close()
++	select {
++	case <-socket.closed:
++	case <-time.After(time.Second):
++		t.Fatal("unselected transport did not close after the remaining caller finished")
++	}
++}
++
++func TestUnselectedPendingOfferClosesAfterCanceledWaiters(t *testing.T) {
++	h := newPendingIdleHarness(t)
++	h.client.SetKeepIdleConnections(true)
++	dialer := newPendingIdleDialer()
++	h.client.dialer = dialer
++	ctx, cancel := context.WithCancel(h.ctx)
++	defer cancel()
++	result := make(chan error, 1)
++	go func() {
++		_, err := h.client.DialConn(ctx, M.ParseSocksaddr("echo.invalid:80"))
++		result <- err
++	}()
++	socket := dialer.waitSocket(t)
++	cancel()
++	if err := <-result; !errors.Is(err, context.Canceled) {
++		t.Fatal(err)
++	}
++	select {
++	case <-socket.closed:
++		t.Fatal("selected node discarded its background dial")
++	default:
++	}
++	h.client.SetKeepIdleConnections(false)
++	select {
++	case <-socket.closed:
++	case <-time.After(time.Second):
++		t.Fatal("deselected node kept a pending dial with no remaining caller")
++	}
++}
++
++type pendingIdleHarness struct {
++	ctx    context.Context
++	client *Client
++}
++
++func newPendingIdleHarness(t *testing.T) *pendingIdleHarness {
++	t.Helper()
++	ctx, cancel := context.WithCancel(context.Background())
++	t.Cleanup(cancel)
++	clientTLS, serverTLS := pendingTLSConfigs(t)
++	clientTLS.SetNextProtos([]string{"pending-test"})
++	serverTLS.SetNextProtos([]string{"pending-test"})
++	socket, err := net.ListenPacket("udp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = socket.Close() })
++	service, err := NewService[string](ServiceOptions{Context: ctx, Logger: logger.NOP(), TLSConfig: serverTLS, UDPTimeout: time.Minute, Handler: pendingEchoHandler{}})
++	if err != nil {
++		t.Fatal(err)
++	}
++	service.UpdateUsers([]string{"user"}, [][16]byte{{1}}, []string{"synthetic"})
++	if err = service.Start(socket); err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = service.Close() })
++	client, err := NewClient(ClientOptions{Context: ctx, Dialer: N.SystemDialer, ServerAddress: M.SocksaddrFromNet(socket.LocalAddr()), TLSConfig: clientTLS, Password: "synthetic", UUID: [16]byte{1}})
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = client.CloseWithError(os.ErrClosed) })
++	return &pendingIdleHarness{ctx: ctx, client: client}
++}
++
++func (h *pendingIdleHarness) dial(t *testing.T) net.Conn {
++	t.Helper()
++	ctx, cancel := context.WithTimeout(h.ctx, 5*time.Second)
++	defer cancel()
++	conn, err := h.client.DialConn(ctx, M.ParseSocksaddr("echo.invalid:80"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	return conn
++}
++
++func (h *pendingIdleHarness) offer(t *testing.T) *clientQUICConnection {
++	t.Helper()
++	ctx, cancel := context.WithTimeout(h.ctx, 5*time.Second)
++	defer cancel()
++	conn, err := h.client.offer(ctx)
++	if err != nil {
++		t.Fatal(err)
++	}
++	return conn
++}
++
++func echoPendingStream(t *testing.T, conn net.Conn) {
++	t.Helper()
++	_ = conn.SetDeadline(time.Now().Add(time.Second))
++	if _, err := conn.Write([]byte("echo")); err != nil {
++		t.Fatal(err)
++	}
++	buffer := make([]byte, 4)
++	if _, err := io.ReadFull(conn, buffer); err != nil || string(buffer) != "echo" {
++		t.Fatalf("echo = %q, %v", buffer, err)
++	}
++	_ = conn.SetDeadline(time.Time{})
++}
++
++type pendingEchoHandler struct{}
++
++func (pendingEchoHandler) NewConnectionEx(_ context.Context, conn net.Conn, _ M.Socksaddr, _ M.Socksaddr, _ N.CloseHandlerFunc) {
++	defer conn.Close()
++	if N.ReportHandshakeSuccess(conn) != nil {
++		return
++	}
++	_, _ = io.Copy(conn, conn)
++}
++
++func (pendingEchoHandler) NewPacketConnectionEx(_ context.Context, conn N.PacketConn, _ M.Socksaddr, _ M.Socksaddr, _ N.CloseHandlerFunc) {
++	_ = conn.Close()
++}
++
++type pendingIdleDialer struct {
++	N.Dialer
++	gate   chan struct{}
++	opened chan *pendingIdleSocket
++}
++
++func newPendingIdleDialer() *pendingIdleDialer {
++	return &pendingIdleDialer{Dialer: N.SystemDialer, gate: make(chan struct{}), opened: make(chan *pendingIdleSocket, 4)}
++}
++
++func (d *pendingIdleDialer) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
++	conn, err := d.Dialer.DialContext(ctx, network, destination)
++	if err != nil {
++		return nil, err
++	}
++	socket := &pendingIdleSocket{Conn: conn, closed: make(chan struct{})}
++	d.opened <- socket
++	select {
++	case <-d.gate:
++		return socket, nil
++	case <-ctx.Done():
++		_ = socket.Close()
++		return nil, ctx.Err()
++	}
++}
++
++func (d *pendingIdleDialer) waitSocket(t *testing.T) *pendingIdleSocket {
++	t.Helper()
++	select {
++	case socket := <-d.opened:
++		return socket
++	case <-time.After(time.Second):
++		t.Fatal("dial never opened its transport")
++		return nil
++	}
++}
++
++type pendingIdleSocket struct {
++	net.Conn
++	closed chan struct{}
++	once   sync.Once
++}
++
++func (c *pendingIdleSocket) Close() error {
++	err := c.Conn.Close()
++	c.once.Do(func() { close(c.closed) })
++	return err
++}
++
++type pendingTLSConfig struct {
++	config *tls.Config
++}
++
++func pendingTLSConfigs(t *testing.T) (client aTLS.Config, server aTLS.ServerConfig) {
++	t.Helper()
++	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
++	if err != nil {
++		t.Fatal(err)
++	}
++	template := &x509.Certificate{
++		SerialNumber: big.NewInt(1),
++		Subject:      pkix.Name{CommonName: "pending.test"},
++		DNSNames:     []string{"pending.test"},
++		NotBefore:    time.Now().Add(-time.Hour),
++		NotAfter:     time.Now().Add(time.Hour),
++	}
++	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
++	if err != nil {
++		t.Fatal(err)
++	}
++	certificate := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
++	return &pendingTLSConfig{&tls.Config{ServerName: "pending.test", InsecureSkipVerify: true}},
++		&pendingTLSConfig{&tls.Config{Certificates: []tls.Certificate{certificate}}}
++}
++
++func (c *pendingTLSConfig) ServerName() string { return c.config.ServerName }
++
++func (c *pendingTLSConfig) SetServerName(serverName string) { c.config.ServerName = serverName }
++
++func (c *pendingTLSConfig) NextProtos() []string { return c.config.NextProtos }
++
++func (c *pendingTLSConfig) SetNextProtos(nextProto []string) { c.config.NextProtos = nextProto }
++
++func (c *pendingTLSConfig) HandshakeTimeout() time.Duration { return 0 }
++
++func (c *pendingTLSConfig) SetHandshakeTimeout(time.Duration) {}
++
++func (c *pendingTLSConfig) STDConfig() (*aTLS.STDConfig, error) { return c.config, nil }
++
++func (c *pendingTLSConfig) Client(net.Conn) (aTLS.Conn, error) { return nil, os.ErrInvalid }
++
++func (c *pendingTLSConfig) Server(net.Conn) (aTLS.Conn, error) { return nil, os.ErrInvalid }
++
++func (c *pendingTLSConfig) Clone() aTLS.Config { return &pendingTLSConfig{c.config.Clone()} }
++
++func (c *pendingTLSConfig) Start() error { return nil }
++
++func (c *pendingTLSConfig) Close() error { return nil }
+diff --git a/hysteria/client.go b/hysteria/client.go
+index 0801062..9827544 100644
+--- a/hysteria/client.go
++++ b/hysteria/client.go
+@@ -147,6 +147,9 @@ func ParsePorts(serverPorts []string) ([]uint16, error) {
+ }
+ 
+ func (c *Client) offer(ctx context.Context) (*clientQUICConnection, error) {
++	if err := ctx.Err(); err != nil {
++		return nil, err
++	}
+ 	c.connAccess.Lock()
+ 	conn := c.conn
+ 	if conn != nil && conn.active() {
+@@ -155,13 +158,9 @@ func (c *Client) offer(ctx context.Context) (*clientQUICConnection, error) {
+ 	}
+ 	pending := c.pending
+ 	if pending != nil {
++		pending.waiters++
+ 		c.connAccess.Unlock()
+-		select {
+-		case <-pending.done:
+-			return pending.conn, pending.err
+-		case <-ctx.Done():
+-			return nil, ctx.Err()
+-		}
++		return c.waitOffer(ctx, pending)
+ 	}
+ 	// A pending offer is shared by concurrent callers. Do not derive offerCtx
+ 	// from the foreground request ctx: a timed-out request must stop waiting for
+@@ -174,22 +173,60 @@ func (c *Client) offer(ctx context.Context) (*clientQUICConnection, error) {
+ 	}
+ 	offerCtx, cancel := context.WithCancelCause(offerCtx)
+ 	pending = &clientOffer{
+-		done:   make(chan struct{}),
+-		cancel: cancel,
++		done:    make(chan struct{}),
++		cancel:  cancel,
++		waiters: 1,
+ 	}
+ 	c.pending = pending
+ 	c.connAccess.Unlock()
+ 
+ 	go c.completeOffer(pending, offerCtx)
+ 
++	return c.waitOffer(ctx, pending)
++}
++
++// A selected node keeps its shared background dial. An unselected node has no
++// reason to retain a session after every caller abandoned the handshake.
++func (c *Client) waitOffer(ctx context.Context, pending *clientOffer) (*clientQUICConnection, error) {
+ 	select {
+ 	case <-pending.done:
+-		return pending.conn, pending.err
++		c.connAccess.Lock()
++		pending.waiters--
++		conn, err := pending.conn, pending.err
++		if err == nil {
++			pending.claimed = true
++		}
++		c.connAccess.Unlock()
++		return conn, err
+ 	case <-ctx.Done():
++		c.abandonOffer(pending, ctx.Err())
+ 		return nil, ctx.Err()
+ 	}
+ }
+ 
++func (c *Client) abandonOffer(pending *clientOffer, cause error) {
++	c.connAccess.Lock()
++	pending.waiters--
++	discard := pending.waiters == 0 && !pending.claimed && c.closeIdle.Load()
++	conn := pending.conn
++	if discard {
++		pending.discarded = true
++		pending.cause = cause
++		if c.pending == pending {
++			c.pending = nil
++		}
++	}
++	c.connAccess.Unlock()
++	if discard {
++		pending.cancel(cause)
++		if conn != nil {
++			// A newer caller may have acquired the published c.conn without
++			// waiting on this offer. Keep it referenced if it is already in use.
++			conn.closeIfUnused()
++		}
++	}
++}
++
+ func (c *Client) offerWithStream(ctx context.Context) (*clientQUICConnection, error) {
+ 	for {
+ 		conn, err := c.offer(ctx)
+@@ -452,7 +489,18 @@ func (c *Client) SetKeepIdleConnections(keep bool) {
+ func (c *Client) CloseIdleConnections() {
+ 	c.connAccess.Lock()
+ 	conn := c.conn
++	pending := c.pending
++	if pending != nil && pending.waiters == 0 && !pending.claimed {
++		pending.discarded = true
++		pending.cause = os.ErrClosed
++		c.pending = nil
++	} else {
++		pending = nil
++	}
+ 	c.connAccess.Unlock()
++	if pending != nil {
++		pending.cancel(os.ErrClosed)
++	}
+ 	if conn == nil {
+ 		return
+ 	}
+@@ -471,6 +519,10 @@ type clientOffer struct {
+ 	err       error
+ 	discarded bool
+ 	cause     error
++	// Guarded by connAccess; claimed prevents another canceled waiter from
++	// discarding a connection already handed to a successful caller.
++	waiters int
++	claimed bool
+ }
+ 
+ type clientQUICConnection struct {
+@@ -557,6 +609,15 @@ func (c *clientQUICConnection) closeWithError(err error) {
+ 	c.closeTransport()
+ }
+ 
++func (c *clientQUICConnection) closeIfUnused() {
++	c.access.Lock()
++	closed := c.streams == 0 && len(c.udpConnMap) == 0 && c.markClosedLocked(os.ErrClosed)
++	c.access.Unlock()
++	if closed {
++		c.closeTransport()
++	}
++}
++
+ func (c *clientQUICConnection) closeTransport() {
+ 	_ = c.quicConn.CloseWithError(0, "")
+ 	_ = c.rawConn.Close()
+diff --git a/hysteria/pending_idle_test.go b/hysteria/pending_idle_test.go
+new file mode 100644
+index 0000000..04ec287
+--- /dev/null
++++ b/hysteria/pending_idle_test.go
+@@ -0,0 +1,420 @@
++package hysteria
++
++import (
++	"context"
++	"crypto/ecdsa"
++	"crypto/elliptic"
++	"crypto/rand"
++	"crypto/tls"
++	"crypto/x509"
++	"crypto/x509/pkix"
++	"errors"
++	"fmt"
++	"io"
++	"math/big"
++	"net"
++	"os"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing/common/logger"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++	aTLS "github.com/sagernet/sing/common/tls"
++)
++
++func TestCanceledPendingOfferRespectsIdlePolicy(t *testing.T) {
++	for _, selected := range []bool{false, true} {
++		for _, cancelEarly := range []bool{false, true} {
++			t.Run(fmt.Sprintf("selected=%v/cancel=%v", selected, cancelEarly), func(t *testing.T) {
++				h := newPendingIdleHarness(t)
++				h.client.SetKeepIdleConnections(selected)
++				dialer := newPendingIdleDialer()
++				h.client.dialer = dialer
++				ctx, cancel := context.WithTimeout(h.ctx, 200*time.Millisecond)
++				defer cancel()
++				result := make(chan error, 1)
++				go func() {
++					conn, err := h.client.DialConn(ctx, M.ParseSocksaddr("echo.invalid:80"))
++					if conn != nil {
++						_ = conn.Close()
++					}
++					result <- err
++				}()
++				socket := dialer.waitSocket(t)
++				if cancelEarly {
++					cancel()
++				}
++				select {
++				case err := <-result:
++					if !errors.Is(err, ctx.Err()) || err == nil {
++						t.Fatalf("dial = %v, want cancellation or deadline", err)
++					}
++				case <-time.After(time.Second):
++					t.Fatal("dial ignored its caller's cancellation")
++				}
++				close(dialer.gate)
++				if selected {
++					conn := h.dial(t)
++					defer conn.Close()
++					echoPendingStream(t, conn)
++					select {
++					case <-socket.closed:
++						t.Fatal("selected session closed after one canceled request")
++					case <-dialer.opened:
++						t.Fatal("selected node redialed instead of reusing its pending handshake")
++					default:
++					}
++				} else {
++					select {
++					case <-socket.closed:
++					case <-time.After(time.Second):
++						t.Fatal("unselected node retained a transport after its only caller canceled")
++					}
++				}
++			})
++		}
++	}
++}
++
++func TestCanceledPublishedOfferKeepsActiveConnection(t *testing.T) {
++	h := newPendingIdleHarness(t)
++	h.client.SetKeepIdleConnections(false)
++	first := h.dial(t)
++	defer first.Close()
++	conn := first.(*clientConn).parent
++	// Publication clears c.pending before waitOffer returns. A new caller can
++	// already have acquired this session through offer's c.conn fast path.
++	pending := &clientOffer{conn: conn, waiters: 1, cancel: func(error) {}}
++	h.client.abandonOffer(pending, context.Canceled)
++	if h.client.conn != conn {
++		t.Fatal("canceled old waiter orphaned the new caller's active session")
++	}
++	h.client.SetKeepIdleConnections(true)
++	second := h.dial(t)
++	defer second.Close()
++	if second.(*clientConn).parent != conn {
++		t.Fatal("next request redialed while the original session was still in use")
++	}
++	_ = first.SetDeadline(time.Now().Add(time.Second))
++	if _, err := first.Write([]byte("echo")); err != nil {
++		t.Fatal(err)
++	}
++	buffer := make([]byte, 4)
++	if _, err := io.ReadFull(first, buffer); err != nil || string(buffer) != "echo" {
++		t.Fatalf("original caller's stream = %q, %v", buffer, err)
++	}
++	_ = first.Close()
++	_ = second.Close()
++	if !conn.active() {
++		t.Fatal("selected node lost its idle session")
++	}
++	h.client.SetKeepIdleConnections(false)
++	if conn.active() {
++		t.Fatal("deselected idle session did not close")
++	}
++}
++
++func TestCanceledPublishedOfferClosesUnusedConnection(t *testing.T) {
++	h := newPendingIdleHarness(t)
++	h.client.SetKeepIdleConnections(false)
++	conn := h.offer(t)
++	// The handshake finished, but its only waiter canceled before taking a stream.
++	pending := &clientOffer{conn: conn, waiters: 1, cancel: func(error) {}}
++	h.client.abandonOffer(pending, context.Canceled)
++	if conn.active() {
++		t.Fatal("canceled waiter left its completed, unused session alive")
++	}
++	next := h.dial(t)
++	defer next.Close()
++	if next.(*clientConn).parent == conn {
++		t.Fatal("next request reused the closed session")
++	}
++}
++
++func TestIdlePendingOfferKeepsOtherWaiters(t *testing.T) {
++	h := newPendingIdleHarness(t)
++	h.client.SetKeepIdleConnections(false)
++	dialer := newPendingIdleDialer()
++	h.client.dialer = dialer
++	ctx, cancel := context.WithCancel(h.ctx)
++	defer cancel()
++	first := make(chan error, 1)
++	go func() {
++		conn, err := h.client.DialConn(ctx, M.ParseSocksaddr("echo.invalid:80"))
++		if conn != nil {
++			_ = conn.Close()
++		}
++		first <- err
++	}()
++	socket := dialer.waitSocket(t)
++	second := make(chan net.Conn, 1)
++	secondError := make(chan error, 1)
++	secondCtx, cancelSecond := context.WithTimeout(h.ctx, 5*time.Second)
++	defer cancelSecond()
++	go func() {
++		conn, err := h.client.DialConn(secondCtx, M.ParseSocksaddr("echo.invalid:80"))
++		secondError <- err
++		second <- conn
++	}()
++	deadline := time.Now().Add(time.Second)
++	for {
++		h.client.connAccess.Lock()
++		joined := h.client.pending != nil && h.client.pending.waiters == 2
++		h.client.connAccess.Unlock()
++		if joined {
++			break
++		}
++		if time.Now().After(deadline) {
++			t.Fatal("second caller did not join the pending handshake")
++		}
++		time.Sleep(time.Millisecond)
++	}
++	cancel()
++	if err := <-first; !errors.Is(err, context.Canceled) {
++		t.Fatalf("first dial = %v, want cancellation", err)
++	}
++	select {
++	case <-socket.closed:
++		t.Fatal("canceling one caller closed another caller's pending transport")
++	default:
++	}
++	close(dialer.gate)
++	if err := <-secondError; err != nil {
++		t.Fatal(err)
++	}
++	conn := <-second
++	defer conn.Close()
++	_ = conn.SetDeadline(time.Now().Add(time.Second))
++	if _, err := conn.Write([]byte("echo")); err != nil {
++		t.Fatal(err)
++	}
++	buffer := make([]byte, 4)
++	if _, err := io.ReadFull(conn, buffer); err != nil || string(buffer) != "echo" {
++		t.Fatalf("remaining caller's stream = %q, %v", buffer, err)
++	}
++	select {
++	case <-dialer.opened:
++		t.Fatal("remaining caller opened a second transport")
++	default:
++	}
++	_ = conn.Close()
++	select {
++	case <-socket.closed:
++	case <-time.After(time.Second):
++		t.Fatal("unselected transport did not close after the remaining caller finished")
++	}
++}
++
++func TestUnselectedPendingOfferClosesAfterCanceledWaiters(t *testing.T) {
++	h := newPendingIdleHarness(t)
++	h.client.SetKeepIdleConnections(true)
++	dialer := newPendingIdleDialer()
++	h.client.dialer = dialer
++	ctx, cancel := context.WithCancel(h.ctx)
++	defer cancel()
++	result := make(chan error, 1)
++	go func() {
++		_, err := h.client.DialConn(ctx, M.ParseSocksaddr("echo.invalid:80"))
++		result <- err
++	}()
++	socket := dialer.waitSocket(t)
++	cancel()
++	if err := <-result; !errors.Is(err, context.Canceled) {
++		t.Fatal(err)
++	}
++	select {
++	case <-socket.closed:
++		t.Fatal("selected node discarded its background dial")
++	default:
++	}
++	h.client.SetKeepIdleConnections(false)
++	select {
++	case <-socket.closed:
++	case <-time.After(time.Second):
++		t.Fatal("deselected node kept a pending dial with no remaining caller")
++	}
++}
++
++type pendingIdleHarness struct {
++	ctx    context.Context
++	client *Client
++}
++
++func newPendingIdleHarness(t *testing.T) *pendingIdleHarness {
++	t.Helper()
++	ctx, cancel := context.WithCancel(context.Background())
++	t.Cleanup(cancel)
++	clientTLS, serverTLS := pendingTLSConfigs(t)
++	clientTLS.SetNextProtos([]string{"pending-test"})
++	serverTLS.SetNextProtos([]string{"pending-test"})
++	socket, err := net.ListenPacket("udp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = socket.Close() })
++	service, err := NewService[string](ServiceOptions{Context: ctx, Logger: logger.NOP(), TLSConfig: serverTLS, UDPTimeout: time.Minute, Handler: pendingEchoHandler{}, SendBPS: 100000000, ReceiveBPS: 100000000})
++	if err != nil {
++		t.Fatal(err)
++	}
++	service.UpdateUsers([]string{"user"}, []string{"synthetic"})
++	if err = service.Start(socket); err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = service.Close() })
++	client, err := NewClient(ClientOptions{Context: ctx, Dialer: N.SystemDialer, ServerAddress: M.SocksaddrFromNet(socket.LocalAddr()), TLSConfig: clientTLS, Password: "synthetic", SendBPS: 100000000, ReceiveBPS: 100000000, Logger: logger.NOP()})
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = client.CloseWithError(os.ErrClosed) })
++	return &pendingIdleHarness{ctx: ctx, client: client}
++}
++
++func (h *pendingIdleHarness) dial(t *testing.T) net.Conn {
++	t.Helper()
++	ctx, cancel := context.WithTimeout(h.ctx, 5*time.Second)
++	defer cancel()
++	conn, err := h.client.DialConn(ctx, M.ParseSocksaddr("echo.invalid:80"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	return conn
++}
++
++func (h *pendingIdleHarness) offer(t *testing.T) *clientQUICConnection {
++	t.Helper()
++	ctx, cancel := context.WithTimeout(h.ctx, 5*time.Second)
++	defer cancel()
++	conn, err := h.client.offer(ctx)
++	if err != nil {
++		t.Fatal(err)
++	}
++	return conn
++}
++
++func echoPendingStream(t *testing.T, conn net.Conn) {
++	t.Helper()
++	_ = conn.SetDeadline(time.Now().Add(time.Second))
++	if _, err := conn.Write([]byte("echo")); err != nil {
++		t.Fatal(err)
++	}
++	buffer := make([]byte, 4)
++	if _, err := io.ReadFull(conn, buffer); err != nil || string(buffer) != "echo" {
++		t.Fatalf("echo = %q, %v", buffer, err)
++	}
++	_ = conn.SetDeadline(time.Time{})
++}
++
++type pendingEchoHandler struct{}
++
++func (pendingEchoHandler) NewConnectionEx(_ context.Context, conn net.Conn, _ M.Socksaddr, _ M.Socksaddr, _ N.CloseHandlerFunc) {
++	defer conn.Close()
++	if N.ReportHandshakeSuccess(conn) != nil {
++		return
++	}
++	_, _ = io.Copy(conn, conn)
++}
++
++func (pendingEchoHandler) NewPacketConnectionEx(_ context.Context, conn N.PacketConn, _ M.Socksaddr, _ M.Socksaddr, _ N.CloseHandlerFunc) {
++	_ = conn.Close()
++}
++
++type pendingIdleDialer struct {
++	N.Dialer
++	gate   chan struct{}
++	opened chan *pendingIdleSocket
++}
++
++func newPendingIdleDialer() *pendingIdleDialer {
++	return &pendingIdleDialer{Dialer: N.SystemDialer, gate: make(chan struct{}), opened: make(chan *pendingIdleSocket, 4)}
++}
++
++func (d *pendingIdleDialer) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
++	conn, err := d.Dialer.DialContext(ctx, network, destination)
++	if err != nil {
++		return nil, err
++	}
++	socket := &pendingIdleSocket{Conn: conn, closed: make(chan struct{})}
++	d.opened <- socket
++	select {
++	case <-d.gate:
++		return socket, nil
++	case <-ctx.Done():
++		_ = socket.Close()
++		return nil, ctx.Err()
++	}
++}
++
++func (d *pendingIdleDialer) waitSocket(t *testing.T) *pendingIdleSocket {
++	t.Helper()
++	select {
++	case socket := <-d.opened:
++		return socket
++	case <-time.After(time.Second):
++		t.Fatal("dial never opened its transport")
++		return nil
++	}
++}
++
++type pendingIdleSocket struct {
++	net.Conn
++	closed chan struct{}
++	once   sync.Once
++}
++
++func (c *pendingIdleSocket) Close() error {
++	err := c.Conn.Close()
++	c.once.Do(func() { close(c.closed) })
++	return err
++}
++
++type pendingTLSConfig struct {
++	config *tls.Config
++}
++
++func pendingTLSConfigs(t *testing.T) (client aTLS.Config, server aTLS.ServerConfig) {
++	t.Helper()
++	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
++	if err != nil {
++		t.Fatal(err)
++	}
++	template := &x509.Certificate{
++		SerialNumber: big.NewInt(1),
++		Subject:      pkix.Name{CommonName: "pending.test"},
++		DNSNames:     []string{"pending.test"},
++		NotBefore:    time.Now().Add(-time.Hour),
++		NotAfter:     time.Now().Add(time.Hour),
++	}
++	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
++	if err != nil {
++		t.Fatal(err)
++	}
++	certificate := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
++	return &pendingTLSConfig{&tls.Config{ServerName: "pending.test", InsecureSkipVerify: true}},
++		&pendingTLSConfig{&tls.Config{Certificates: []tls.Certificate{certificate}}}
++}
++
++func (c *pendingTLSConfig) ServerName() string { return c.config.ServerName }
++
++func (c *pendingTLSConfig) SetServerName(serverName string) { c.config.ServerName = serverName }
++
++func (c *pendingTLSConfig) NextProtos() []string { return c.config.NextProtos }
++
++func (c *pendingTLSConfig) SetNextProtos(nextProto []string) { c.config.NextProtos = nextProto }
++
++func (c *pendingTLSConfig) HandshakeTimeout() time.Duration { return 0 }
++
++func (c *pendingTLSConfig) SetHandshakeTimeout(time.Duration) {}
++
++func (c *pendingTLSConfig) STDConfig() (*aTLS.STDConfig, error) { return c.config, nil }
++
++func (c *pendingTLSConfig) Client(net.Conn) (aTLS.Conn, error) { return nil, os.ErrInvalid }
++
++func (c *pendingTLSConfig) Server(net.Conn) (aTLS.Conn, error) { return nil, os.ErrInvalid }
++
++func (c *pendingTLSConfig) Clone() aTLS.Config { return &pendingTLSConfig{c.config.Clone()} }
++
++func (c *pendingTLSConfig) Start() error { return nil }
++
++func (c *pendingTLSConfig) Close() error { return nil }
+diff --git a/tuic/udp_idle_registration_test.go b/tuic/udp_idle_registration_test.go
+new file mode 100644
+index 0000000..5d3304b
+--- /dev/null
++++ b/tuic/udp_idle_registration_test.go
+@@ -0,0 +1,133 @@
++package tuic
++
++import (
++	"context"
++	"errors"
++	"net"
++	"os"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++)
++
++func TestCanceledPublishedOfferKeepsRegisteringUDPSession(t *testing.T) {
++	h := newPendingIdleHarness(t)
++	parent := newUDPRegistrationContext(h.ctx)
++	h.client.ctx = parent
++	h.client.SetKeepIdleConnections(false)
++	conn := h.offer(t)
++	parent.armed.Store(true)
++	result := make(chan net.PacketConn, 1)
++	failures := make(chan error, 1)
++	go func() {
++		packet, err := h.client.ListenPacket(h.ctx)
++		result <- packet
++		failures <- err
++	}()
++	parent.waitEntered(t)
++	// A new UDP caller has acquired the published connection, but its session
++	// is not yet in udpConnMap when the original waiter abandons the offer.
++	pending := &clientOffer{conn: conn, waiters: 1, cancel: func(error) {}}
++	h.client.abandonOffer(pending, context.Canceled)
++	close(parent.release)
++	packet := <-result
++	if err := <-failures; err != nil {
++		t.Fatal(err)
++	}
++	defer packet.Close()
++	if packet.(*udpPacketConn).quicConn != conn.quicConn || h.client.conn != conn {
++		t.Fatal("canceled old waiter replaced or orphaned the UDP caller's session")
++	}
++	other, err := h.client.ListenPacket(h.ctx)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer other.Close()
++	if other.(*udpPacketConn).quicConn != conn.quicConn {
++		t.Fatal("concurrent UDP sessions did not share the original transport")
++	}
++	_ = packet.Close()
++	if !conn.active() {
++		t.Fatal("closing one UDP session closed the other's transport")
++	}
++	_ = other.Close()
++	if conn.active() {
++		t.Fatal("unselected transport stayed open after its last UDP session")
++	}
++	if got := parent.children.Load(); got != 0 {
++		t.Fatalf("UDP session cleanup retained %d child contexts", got)
++	}
++}
++
++func TestFailedUDPRegistrationReleasesContext(t *testing.T) {
++	h := newPendingIdleHarness(t)
++	parent := newUDPRegistrationContext(h.ctx)
++	h.client.ctx = parent
++	h.client.SetKeepIdleConnections(false)
++	conn := h.offer(t)
++	parent.armed.Store(true)
++	result := make(chan error, 1)
++	go func() {
++		packet, err := h.client.ListenPacket(h.ctx)
++		if packet != nil {
++			_ = packet.Close()
++		}
++		result <- err
++	}()
++	parent.waitEntered(t)
++	conn.closeWithError(os.ErrClosed)
++	close(parent.release)
++	if err := <-result; !errors.Is(err, os.ErrClosed) {
++		t.Fatalf("registration = %v, want closed connection", err)
++	}
++	if got := parent.children.Load(); got != 0 {
++		t.Fatalf("failed UDP registration retained %d child contexts", got)
++	}
++}
++
++// Gate propagation into the packet's cancellation context, after connection
++// acquisition but before UDP registration. AfterFunc tracks child lifetimes
++// without depending on the standard library's private context fields.
++type udpRegistrationContext struct {
++	context.Context
++	armed    atomic.Bool
++	entered  chan struct{}
++	release  chan struct{}
++	once     sync.Once
++	children atomic.Int32
++}
++
++func newUDPRegistrationContext(parent context.Context) *udpRegistrationContext {
++	return &udpRegistrationContext{Context: parent, entered: make(chan struct{}), release: make(chan struct{})}
++}
++
++func (c *udpRegistrationContext) Value(any) any {
++	if c.armed.Load() {
++		c.once.Do(func() { close(c.entered); <-c.release })
++	}
++	return nil
++}
++
++func (c *udpRegistrationContext) AfterFunc(f func()) func() bool {
++	c.children.Add(1)
++	var once sync.Once
++	finished := func() { once.Do(func() { c.children.Add(-1) }) }
++	stop := context.AfterFunc(c.Context, func() { finished(); f() })
++	return func() bool {
++		stopped := stop()
++		if stopped {
++			finished()
++		}
++		return stopped
++	}
++}
++
++func (c *udpRegistrationContext) waitEntered(t *testing.T) {
++	t.Helper()
++	select {
++	case <-c.entered:
++	case <-time.After(time.Second):
++		t.Fatal("UDP registration did not reach its context gate")
++	}
++}
+diff --git a/hysteria2/client.go b/hysteria2/client.go
+index 42cdfa8..0ce171f 100644
+--- a/hysteria2/client.go
++++ b/hysteria2/client.go
+@@ -720,10 +720,12 @@ func (c *Client) ListenPacket(ctx context.Context) (net.PacketConn, error) {
+ 	if c.udpDisabled {
+ 		return nil, os.ErrInvalid
+ 	}
+-	conn, err := c.offer(ctx)
++	conn, err := c.offerWithStream(ctx)
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	// Hold a reference until the UDP session is registered against idle cleanup.
++	defer conn.releaseStream(false)
+ 	if conn.udpDisabled {
+ 		return nil, E.New("UDP disabled by server")
+ 	}
+@@ -738,6 +740,7 @@ func (c *Client) ListenPacket(ctx context.Context) (net.PacketConn, error) {
+ 	select {
+ 	case <-conn.connDone:
+ 		conn.access.Unlock()
++		clientPacketConn.cancel(conn.connErr)
+ 		return nil, E.Errors(conn.connErr, os.ErrClosed)
+ 	default:
+ 	}
+diff --git a/hysteria2/udp_idle_registration_test.go b/hysteria2/udp_idle_registration_test.go
+new file mode 100644
+index 0000000..57b51db
+--- /dev/null
++++ b/hysteria2/udp_idle_registration_test.go
+@@ -0,0 +1,133 @@
++package hysteria2
++
++import (
++	"context"
++	"errors"
++	"net"
++	"os"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++)
++
++func TestCanceledPublishedOfferKeepsRegisteringUDPSession(t *testing.T) {
++	h := newStaleHarness(t, "")
++	parent := newUDPRegistrationContext(h.ctx)
++	h.client.ctx = parent
++	h.client.SetKeepIdleConnections(false)
++	conn := h.offer(t)
++	parent.armed.Store(true)
++	result := make(chan net.PacketConn, 1)
++	failures := make(chan error, 1)
++	go func() {
++		packet, err := h.client.ListenPacket(h.ctx)
++		result <- packet
++		failures <- err
++	}()
++	parent.waitEntered(t)
++	// A new UDP caller has acquired the published connection, but its session
++	// is not yet in udpConnMap when the original waiter abandons the offer.
++	pending := &clientOffer{conn: conn, waiters: 1, cancel: func(error) {}}
++	h.client.abandonOffer(pending, context.Canceled)
++	close(parent.release)
++	packet := <-result
++	if err := <-failures; err != nil {
++		t.Fatal(err)
++	}
++	defer packet.Close()
++	if packet.(*udpPacketConn).quicConn != conn.quicConn || h.client.conn != conn {
++		t.Fatal("canceled old waiter replaced or orphaned the UDP caller's session")
++	}
++	other, err := h.client.ListenPacket(h.ctx)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer other.Close()
++	if other.(*udpPacketConn).quicConn != conn.quicConn {
++		t.Fatal("concurrent UDP sessions did not share the original transport")
++	}
++	_ = packet.Close()
++	if !conn.active() {
++		t.Fatal("closing one UDP session closed the other's transport")
++	}
++	_ = other.Close()
++	if conn.active() {
++		t.Fatal("unselected transport stayed open after its last UDP session")
++	}
++	if got := parent.children.Load(); got != 0 {
++		t.Fatalf("UDP session cleanup retained %d child contexts", got)
++	}
++}
++
++func TestFailedUDPRegistrationReleasesContext(t *testing.T) {
++	h := newStaleHarness(t, "")
++	parent := newUDPRegistrationContext(h.ctx)
++	h.client.ctx = parent
++	h.client.SetKeepIdleConnections(false)
++	conn := h.offer(t)
++	parent.armed.Store(true)
++	result := make(chan error, 1)
++	go func() {
++		packet, err := h.client.ListenPacket(h.ctx)
++		if packet != nil {
++			_ = packet.Close()
++		}
++		result <- err
++	}()
++	parent.waitEntered(t)
++	conn.closeWithError(os.ErrClosed)
++	close(parent.release)
++	if err := <-result; !errors.Is(err, os.ErrClosed) {
++		t.Fatalf("registration = %v, want closed connection", err)
++	}
++	if got := parent.children.Load(); got != 0 {
++		t.Fatalf("failed UDP registration retained %d child contexts", got)
++	}
++}
++
++// Gate propagation into the packet's cancellation context, after connection
++// acquisition but before UDP registration. AfterFunc tracks child lifetimes
++// without depending on the standard library's private context fields.
++type udpRegistrationContext struct {
++	context.Context
++	armed    atomic.Bool
++	entered  chan struct{}
++	release  chan struct{}
++	once     sync.Once
++	children atomic.Int32
++}
++
++func newUDPRegistrationContext(parent context.Context) *udpRegistrationContext {
++	return &udpRegistrationContext{Context: parent, entered: make(chan struct{}), release: make(chan struct{})}
++}
++
++func (c *udpRegistrationContext) Value(any) any {
++	if c.armed.Load() {
++		c.once.Do(func() { close(c.entered); <-c.release })
++	}
++	return nil
++}
++
++func (c *udpRegistrationContext) AfterFunc(f func()) func() bool {
++	c.children.Add(1)
++	var once sync.Once
++	finished := func() { once.Do(func() { c.children.Add(-1) }) }
++	stop := context.AfterFunc(c.Context, func() { finished(); f() })
++	return func() bool {
++		stopped := stop()
++		if stopped {
++			finished()
++		}
++		return stopped
++	}
++}
++
++func (c *udpRegistrationContext) waitEntered(t *testing.T) {
++	t.Helper()
++	select {
++	case <-c.entered:
++	case <-time.After(time.Second):
++		t.Fatal("UDP registration did not reach its context gate")
++	}
++}

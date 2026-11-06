@@ -328,6 +328,9 @@ class FakeProber(private val journal: Journal) : Prober {
     /** Holds pool probes until completed. */
     var poolGate: CompletableDeferred<Unit>? = null
 
+    /** Holds live probes until completed. */
+    var liveGate: CompletableDeferred<Unit>? = null
+
     /** Holds pool probes whose config holds this tag until completed. */
     var tagGate: Pair<String, CompletableDeferred<Unit>>? = null
     val connect = mutableMapOf<String, Int>()
@@ -346,6 +349,7 @@ class FakeProber(private val journal: Journal) : Prober {
         journal += "probeLive:$tag"
         onLive?.invoke(tag)
         live += tag
+        liveGate?.await()
         return result(tag, true)
     }
 

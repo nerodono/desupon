@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <application
+        android:name=".ProfileApplication"
+        tools:replace="android:name">
+        <profileable android:shell="true" />
+
+        <!-- DUMP is held by adb shell; ordinary apps cannot request an export. -->
+        <receiver
+            android:name=".ProfileExportReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
+    </application>
+</manifest>

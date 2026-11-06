@@ -121,6 +121,24 @@ nix develop
 ./gradlew test
 ```
 
+### Profile CPU use on a device
+
+The `profile` build keeps release minification, enables shell profiling and records native CPU profiles without opening a listening port. It uses the same package name and your local debug signing key, so replacing an installed app requires a matching signing certificate.
+
+```sh
+./gradlew :app:assembleProfile
+adb install -r app/build/outputs/apk/profile/app-arm64-v8a-profile.apk
+```
+
+Connect the VPN and reproduce the workload for at least 90 seconds. The native recorder takes automatic 10-second CPU samples on a minute-scale schedule when active and keeps up to three profiles. Export completed samples through the receiver protected by Android's `DUMP` permission, which `adb shell` holds:
+
+```sh
+adb shell am broadcast -n moe.desupon.app/.ProfileExportReceiver -a moe.desupon.app.EXPORT_CPU_PROFILES
+adb pull /sdcard/Android/data/moe.desupon.app/files/diagnostics
+```
+
+Only CPU profiles are copied to `diagnostics`; the native reports retained in private app storage also contain network metadata. After capture, reinstall a normal release APK with the matching certificate to turn profiling off.
+
 ## 🧩 Under the hood
 
 - Core: [sing-box-extended](https://github.com/shtorm-7/sing-box-extended), built with gomobile together with a small Go bridge (`native/bridge`).
