@@ -8,15 +8,19 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -46,6 +50,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -236,29 +243,51 @@ private fun AnyRow(selected: Boolean, chain: ChainLine?, onClick: () -> Unit) {
 
 @Composable
 private fun CountryItem(country: CountryRow, expanded: Boolean, onToggle: () -> Unit, onSelect: () -> Unit) {
+    val selectLabel = stringResource(R.string.home_sheet_select_country, country.name)
+    val toggleLabel = stringResource(if (expanded) R.string.home_sheet_collapse else R.string.home_sheet_expand)
+    val expansionState = stringResource(if (expanded) R.string.home_sheet_expanded else R.string.home_sheet_collapsed)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(role = Role.RadioButton, onClick = onSelect)
-            .heightIn(min = 64.dp)
-            .padding(start = 24.dp, end = 12.dp),
+            .height(IntrinsicSize.Min),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RadioButton(selected = country.selected, onClick = null)
-        Spacer(Modifier.width(16.dp))
-        FlagBox(country.flag)
-        Spacer(Modifier.width(16.dp))
-        Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
-            Text(country.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            CountrySubtitle(country)
+        // Separate sibling targets: the radio selects; the rest of the row only expands.
+        Box(
+            modifier = Modifier
+                .width(60.dp)
+                .fillMaxHeight()
+                .selectable(selected = country.selected, role = Role.RadioButton, onClick = onSelect)
+                .semantics { contentDescription = selectLabel }
+                .padding(start = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            RadioButton(selected = country.selected, onClick = null)
         }
-        IconButton(onClick = onToggle) {
-            Icon(
-                imageVector = HomeIcons.Chevron,
-                contentDescription = stringResource(if (expanded) R.string.home_sheet_collapse else R.string.home_sheet_expand),
-                modifier = Modifier.size(20.dp).rotate(if (expanded) 90f else 0f),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .heightIn(min = 64.dp)
+                .clickable(role = Role.Button, onClickLabel = toggleLabel, onClick = onToggle)
+                .semantics { stateDescription = expansionState }
+                .padding(end = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FlagBox(country.flag)
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                Text(country.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                CountrySubtitle(country)
+            }
+            Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = HomeIcons.Chevron,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp).rotate(if (expanded) 90f else 0f),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }

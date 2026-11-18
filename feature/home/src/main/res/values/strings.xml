@@ -77,6 +77,9 @@
     <string name="home_sheet_other">Другие</string>
     <string name="home_sheet_expand">Показать серверы</string>
     <string name="home_sheet_collapse">Скрыть серверы</string>
+    <string name="home_sheet_select_country">Выбрать страну: %1$s</string>
+    <string name="home_sheet_expanded">Развёрнуто</string>
+    <string name="home_sheet_collapsed">Свёрнуто</string>
     <string name="home_sheet_node_dead">Недоступен</string>
     <string name="home_rtt">%1$d ms</string>
 
