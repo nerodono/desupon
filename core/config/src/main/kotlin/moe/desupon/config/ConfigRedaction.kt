@@ -14,7 +14,7 @@ object ConfigRedaction {
     private val SECRET_FIELDS = setOf(
         "password", "uuid", "username", "auth", "auth_str", "token", "psk", "secret", "key",
         "private_key", "public_key", "pre_shared_key", "short_id", "header_protection_key",
-        "plugin_opts", "encryption", "reserved", "obfs", "private_key_passphrase",
+        "plugin_opts", "encryption", "reserved", "obfs", "private_key_passphrase", "obfs_password", "preshared_key",
     )
 
     private val pretty = Json { prettyPrint = true }
@@ -30,7 +30,7 @@ object ConfigRedaction {
     }
 
     private fun redact(e: JsonElement): JsonElement = when (e) {
-        is JsonObject -> JsonObject(e.mapValues { (k, v) -> if (k.lowercase() in SECRET_FIELDS) masked(v) else redact(v) })
+        is JsonObject -> JsonObject(e.mapValues { (k, v) -> if (k.lowercase().replace('-', '_') in SECRET_FIELDS) masked(v) else redact(v) })
         is JsonArray -> JsonArray(e.map(::redact))
         else -> e
     }

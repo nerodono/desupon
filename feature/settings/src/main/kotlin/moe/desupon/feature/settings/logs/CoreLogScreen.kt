@@ -19,7 +19,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
@@ -65,6 +64,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import moe.desupon.data.settings.LogVerbosity
 import moe.desupon.feature.settings.R
+import moe.desupon.feature.settings.ui.ChoiceRow
 import moe.desupon.feature.settings.ui.SettingsGlyphs
 import moe.desupon.platform.log.CoreLogLevel
 import moe.desupon.platform.log.LogLine
@@ -77,7 +77,6 @@ import java.time.format.DateTimeFormatter
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CoreLogScreen(
-    onBack: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: CoreLogViewModel = koinViewModel(),
 ) {
@@ -122,11 +121,6 @@ fun CoreLogScreen(
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.logs_title)) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
-                    }
-                },
                 actions = {
                     val any = state.lines.isNotEmpty()
                     IconButton(onClick = { if (!context.shareText(export(), subject)) scope.launch { snackbar.showSnackbar(failed) } }, enabled = any) {
@@ -179,12 +173,17 @@ fun CoreLogScreen(
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
+            LogLevelSelector(state.verbosity, viewModel::setVerbosity)
             Filters(query, state.show, onQuery = { query = it }, onShow = viewModel::setShow)
             Box(Modifier.fillMaxSize()) {
                 when {
                     state.total == 0 -> Empty(
                         title = stringResource(R.string.logs_empty),
-                        hint = stringResource(R.string.logs_empty_hint, verbosityLabel(state.verbosity)),
+                        hint = if (state.verbosity == LogVerbosity.OFF) {
+                            stringResource(R.string.logs_disabled_hint)
+                        } else {
+                            stringResource(R.string.logs_empty_hint, verbosityLabel(state.verbosity))
+                        },
                     )
                     state.lines.isEmpty() -> Empty(title = stringResource(R.string.logs_nothing_found), hint = null)
                     else -> SelectionContainer {
@@ -199,6 +198,22 @@ fun CoreLogScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+internal fun LogLevelSelector(verbosity: LogVerbosity, onChange: (LogVerbosity) -> Unit) {
+    ChoiceRow(
+        title = stringResource(R.string.settings_logs_level),
+        subtitle = stringResource(R.string.settings_logs_level_live),
+    ) {
+        LogVerbosity.entries.forEach { level ->
+            FilterChip(
+                selected = level == verbosity,
+                onClick = { onChange(level) },
+                label = { Text(verbosityLabel(level)) },
+            )
         }
     }
 }
@@ -243,6 +258,7 @@ private fun LogShow.label(): Int = when (this) {
 @Composable
 internal fun verbosityLabel(v: LogVerbosity): String = stringResource(
     when (v) {
+        LogVerbosity.OFF -> R.string.settings_logs_level_off
         LogVerbosity.ERRORS -> R.string.settings_logs_level_errors
         LogVerbosity.WARNINGS -> R.string.settings_logs_level_warnings
         LogVerbosity.INFO -> R.string.settings_logs_level_info

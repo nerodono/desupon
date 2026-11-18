@@ -9,12 +9,14 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import moe.desupon.brain.port.ProbeRequest
 import moe.desupon.model.Secret
+import moe.desupon.model.network.NetworkHandle
 import moe.desupon.model.probe.ProbeResult
 import moe.desupon.platform.libbox.CoreRuntime
 import moe.desupon.platform.net.NetworkObserver
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.shadows.ShadowNetwork
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
@@ -26,7 +28,7 @@ import kotlin.test.assertTrue
 class BridgeProberTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val observer = NetworkObserver(context)
-    private val nodes = """{"outbounds":[{"type":"shadowsocks","tag":"n-0000000000000001"},{"type":"direct","tag":"direct"}]}"""
+    private val nodes = """{"proxies":[{"type":"ss","name":"n-0000000000000001"},{"type":"direct","name":"direct"}]}"""
 
     private fun prober(call: PoolProbeCall) = BridgeProber(context, CoreRuntime(context, observer), observer, Dispatchers.IO, call)
 
@@ -60,6 +62,17 @@ class BridgeProberTest {
         val fail = assertIs<ProbeResult.Fail>(results.getValue("n-0000000000000001"))
         assertTrue("DNS" in fail.reason)
         assertNull(results["direct"])
+    }
+
+    @Test
+    fun aLostRequestedNetworkDoesNotProbeOnTheNewDefaultNetwork() = runBlocking<Unit> {
+        var calls = 0
+        val p = prober { _, _ -> calls++; "[]" }
+        val lost = NetworkHandle(ShadowNetwork.newInstance(999).networkHandle)
+        val result = p.probePool(request("192.0.2.53").copy(network = lost)) { true }
+        assertEquals(0, calls)
+        val fail = assertIs<ProbeResult.Fail>(result.getValue("n-0000000000000001"))
+        assertTrue("network" in fail.reason)
     }
 
     @Test

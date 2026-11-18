@@ -1,0 +1,11 @@
+DOMAIN-REGEX,\.moscow$
+DOMAIN-REGEX,\.ru$
+DOMAIN-REGEX,\.su$
+DOMAIN-REGEX,\.tatar$
+DOMAIN-REGEX,\.xn--80adxhks$
+DOMAIN-REGEX,\.xn--80asehdb$
+DOMAIN-REGEX,\.xn--80aswg$
+DOMAIN-REGEX,\.xn--c1avg$
+DOMAIN-REGEX,\.xn--d1acj3b$
+DOMAIN-REGEX,\.xn--p1acf$
+DOMAIN-REGEX,\.xn--p1ai$

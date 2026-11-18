@@ -5,7 +5,6 @@ import android.net.IpPrefix
 import android.net.Network
 import android.net.VpnService
 import androidx.test.core.app.ApplicationProvider
-import moe.desupon.core.libbox.InterfaceUpdateListener
 import moe.desupon.platform.net.NetworkObserver
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -42,11 +41,7 @@ class CorePlatformTest {
         val host = RecordingHost()
         val observer = NetworkObserver(context)
         val platform = CorePlatform(context, host, observer)
-        platform.startDefaultInterfaceMonitor(object : InterfaceUpdateListener {
-            override fun updateDefaultInterface(name: String?, index: Int, expensive: Boolean, constrained: Boolean) = Unit
-
-            override fun updateNetworkPath(path: String?) = Unit
-        })
+        platform.startDefaultInterfaceMonitor()
         assertEquals(1, host.underlying.size)
         assertNull(host.underlying.single())
         observer.stop()
@@ -90,24 +85,17 @@ class CorePlatformTest {
     /** What the core asks for under IPv4 only: an IPv4 address, its DNS next to it and LAN excludes of both families. */
     @Test
     fun ipv4OnlyTunHandsTheBuilderNoIpv6ExceptExcludesAndNeverAllowsAFamily() {
-        val request = TunRequest(
+        val spec = TunSpec(
             mtu = 1500,
-            autoRoute = true,
-            dnsDisabled = false,
+            addresses = listOf(Prefix("198.19.250.1", 30)),
             dnsServers = listOf("198.19.250.2"),
-            inet4Address = listOf(Prefix("198.19.250.1", 30)),
-            inet6Address = emptyList(),
-            inet4RouteAddress = emptyList(),
-            inet6RouteAddress = emptyList(),
-            inet4RouteExcludeAddress = listOf(Prefix("10.0.0.0", 8), Prefix("192.168.0.0", 16)),
-            inet6RouteExcludeAddress = listOf(Prefix("fc00::", 7), Prefix("fe80::", 10)),
-            inet4RouteRange = emptyList(),
-            inet6RouteRange = emptyList(),
-            includePackage = emptyList(),
-            excludePackage = listOf("org.example.bank"),
+            routes = listOf(Prefix("0.0.0.0", 0)),
+            excludeRoutes = listOf(Prefix("10.0.0.0", 8), Prefix("192.168.0.0", 16), Prefix("fc00::", 7), Prefix("fe80::", 10)),
+            allowedApps = emptyList(),
+            disallowedApps = listOf("org.example.bank"),
         )
         val vpn = RecordingVpn()
-        TunSpec.of(request).applyTo(vpn.Recorder())
+        spec.applyTo(vpn.Recorder())
         assertEquals(
             listOf(
                 "address 198.19.250.1/30",

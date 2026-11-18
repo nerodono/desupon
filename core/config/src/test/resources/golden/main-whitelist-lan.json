@@ -1,142 +1,102 @@
 {
-  "log": {
-    "level": "warn"
+  "mode": "rule",
+  "log-level": "silent",
+  "ipv6": false,
+  "port": 0,
+  "socks-port": 0,
+  "mixed-port": 0,
+  "redir-port": 0,
+  "tproxy-port": 0,
+  "allow-lan": false,
+  "find-process-mode": "always",
+  "profile": {
+    "store-selected": false,
+    "store-fake-ip": false
   },
   "dns": {
-    "servers": [
-      {
-        "type": "local",
-        "tag": "local"
-      },
-      {
-        "type": "tls",
-        "tag": "remote",
-        "server": "dns.example.net",
-        "detour": "proxy"
-      }
+    "enable": true,
+    "ipv6": false,
+    "enhanced-mode": "redir-host",
+    "use-hosts": false,
+    "use-system-hosts": false,
+    "default-nameserver": [
+      "system"
     ],
-    "final": "remote",
-    "strategy": "ipv4_only"
+    "proxy-server-nameserver": [
+      "system"
+    ],
+    "direct-nameserver": [
+      "system"
+    ],
+    "nameserver": [
+      "tls://dns.example.net#proxy"
+    ],
+    "fake-ip-range": "198.19.250.1/30"
   },
-  "inbounds": [
+  "tun": {
+    "enable": true,
+    "stack": "gvisor",
+    "mtu": 1400,
+    "auto-route": false,
+    "auto-detect-interface": false,
+    "dns-hijack": [
+      "any:53",
+      "tcp://any:53"
+    ],
+    "inet4-address": [
+      "198.19.250.1/30"
+    ],
+    "inet6-address": [],
+    "route-exclude-address": [
+      "10.0.0.0/8",
+      "172.16.0.0/12",
+      "192.168.0.0/16",
+      "169.254.0.0/16",
+      "fc00::/7",
+      "fe80::/10"
+    ]
+  },
+  "proxies": [
     {
-      "type": "tun",
-      "tag": "tun-in",
-      "address": [
-        "198.19.250.1/30"
-      ],
-      "mtu": 1400,
-      "auto_route": true,
-      "stack": "gvisor",
-      "route_exclude_address": [
-        "10.0.0.0/8",
-        "172.16.0.0/12",
-        "192.168.0.0/16",
-        "169.254.0.0/16",
-        "fc00::/7",
-        "fe80::/10"
-      ]
-    }
-  ],
-  "outbounds": [
-    {
-      "type": "selector",
-      "tag": "proxy",
-      "outbounds": [
-        "n-bd0e797fe9ebb8fa",
-        "n-4cb7c2198d8bd600",
-        "n-58098976f926abcb",
-        "n-effac804ac2487b2"
-      ],
-      "default": "n-bd0e797fe9ebb8fa",
-      "interrupt_exist_connections": true
-    },
-    {
+      "name": "n-bd0e797fe9ebb8fa",
       "type": "hysteria2",
-      "tag": "n-bd0e797fe9ebb8fa",
       "server": "hy2.example.com",
-      "server_port": 8443,
-      "server_ports": [
-        "20000:30000"
+      "port": 8443,
+      "ip-version": "ipv4",
+      "sni": "hy2.example.com",
+      "alpn": [
+        "h3"
       ],
-      "hop_interval": "30s",
+      "ports": "20000-30000",
+      "hop-interval": "30",
       "password": "synthetic-password-7f3a",
-      "obfs": {
-        "type": "salamander",
-        "password": "synthetic-obfs-9b2c"
-      },
-      "tls": {
-        "enabled": true,
-        "server_name": "hy2.example.com",
-        "alpn": [
-          "h3"
-        ]
-      },
-      "domain_resolver": {
-        "server": "local",
-        "strategy": "ipv4_only"
-      }
+      "obfs": "salamander",
+      "obfs-password": "synthetic-obfs-9b2c"
     },
     {
-      "type": "vless",
-      "tag": "n-58098976f926abcb",
-      "server": "xh.example.com",
-      "server_port": 443,
-      "uuid": "00000000-0000-4000-8000-00000000c0de",
-      "tls": {
-        "enabled": true,
-        "server_name": "xh.example.com",
-        "alpn": [
-          "h2",
-          "http/1.1"
-        ],
-        "utls": {
-          "enabled": true,
-          "fingerprint": "random"
-        }
-      },
-      "transport": {
-        "type": "xhttp",
-        "mode": "stream-one",
-        "path": "/xh",
-        "headers": {
-          "User-Agent": "Mozilla/5.0 (synthetic)"
-        },
-        "x_padding_bytes": "100-1000",
-        "host": "cdn.example.com"
-      },
-      "domain_resolver": {
-        "server": "local",
-        "strategy": "ipv4_only"
-      }
-    },
-    {
-      "type": "direct",
-      "tag": "direct"
-    }
-  ],
-  "endpoints": [
-    {
+      "name": "n-4cb7c2198d8bd600",
       "type": "wireguard",
-      "tag": "n-4cb7c2198d8bd600",
+      "ip-version": "ipv4",
+      "udp": true,
+      "private-key": "ERERERERERERERERERERERERERERERERERERERERERE=",
       "mtu": 1399,
-      "address": [
-        "10.8.0.2/32"
-      ],
-      "private_key": "ERERERERERERERERERERERERERERERERERERERERERE=",
+      "ip": "10.8.0.2",
       "peers": [
         {
-          "address": "198.51.100.11",
+          "server": "198.51.100.11",
           "port": 10481,
-          "public_key": "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI=",
-          "pre_shared_key": "MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM=",
-          "allowed_ips": [
+          "public-key": "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI=",
+          "pre-shared-key": "MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM=",
+          "allowed-ips": [
             "0.0.0.0/0",
             "::/0"
           ]
         }
       ],
-      "amnezia": {
+      "ip-stack": {
+        "mode": "gvisor"
+      },
+      "amnezia-wg-option": {
         "jc": 3,
         "jmin": 87,
         "jmax": 159,
@@ -144,79 +104,112 @@
         "s2": 22,
         "s3": 23,
         "s4": 21,
+        "i1": "<r 256>",
+        "header-protection-key": "REREREREREREREREREREREREREREREREREREREREREQ=",
+        "content-padding-addition": "0-16",
+        "rekey-after-time": "100-140",
+        "rekey-timeout": "4-6",
+        "reject-after-time": "170-190",
+        "keepalive-timeout": "9-11",
+        "max-handshake-attempts": "18-22",
+        "random-trailers": true,
+        "disable-cookies": true,
         "h1": "100000000-100999999",
         "h2": "200000000-200999999",
         "h3": "300000000-300999999",
         "h4": "400000000-400999999",
-        "i1": "<r 256>",
-        "header_protection_key": "REREREREREREREREREREREREREREREREREREREREREQ=",
-        "content_padding_addition": "0-16",
-        "rekey_after_time": "100-140",
-        "rekey_timeout": "4-6",
-        "reject_after_time": "170-190",
-        "keepalive_timeout": "9-11",
-        "max_handshake_attempts": "18-22",
-        "random_trailers": true,
-        "disable_cookies": true
-      },
-      "domain_resolver": {
-        "server": "local",
-        "strategy": "ipv4_only"
+        "version": 3
       }
     },
     {
-      "type": "wireguard",
-      "tag": "n-effac804ac2487b2",
-      "mtu": 1408,
-      "address": [
-        "10.66.0.2/32"
+      "name": "n-58098976f926abcb",
+      "type": "vless",
+      "server": "xh.example.com",
+      "port": 443,
+      "ip-version": "ipv4",
+      "udp": true,
+      "tls": true,
+      "servername": "xh.example.com",
+      "alpn": [
+        "h2",
+        "http/1.1"
       ],
-      "private_key": "ERERERERERERERERERERERERERERERERERERERERERE=",
+      "client-fingerprint": "random",
+      "network": "xhttp",
+      "xhttp-opts": {
+        "path": "/xh",
+        "host": "cdn.example.com",
+        "mode": "stream-one",
+        "headers": {
+          "User-Agent": "Mozilla/5.0 (synthetic)"
+        },
+        "x-padding-bytes": "100-1000"
+      },
+      "uuid": "00000000-0000-4000-8000-00000000c0de"
+    },
+    {
+      "name": "n-effac804ac2487b2",
+      "type": "wireguard",
+      "ip-version": "ipv4",
+      "udp": true,
+      "private-key": "ERERERERERERERERERERERERERERERERERERERERERE=",
+      "mtu": 1408,
+      "ip": "10.66.0.2",
       "peers": [
         {
-          "address": "198.51.100.10",
+          "server": "198.51.100.10",
           "port": 51820,
-          "public_key": "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI=",
-          "pre_shared_key": "MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM=",
-          "allowed_ips": [
+          "public-key": "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI=",
+          "pre-shared-key": "MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM=",
+          "allowed-ips": [
             "0.0.0.0/0",
             "::/0"
           ]
         }
       ],
-      "domain_resolver": {
-        "server": "local",
-        "strategy": "ipv4_only"
+      "ip-stack": {
+        "mode": "gvisor"
       }
     }
   ],
-  "route": {
-    "rules": [
-      {
-        "action": "sniff"
-      },
-      {
-        "protocol": "dns",
-        "action": "hijack-dns"
-      },
-      {
-        "package_name": [
-          "moe.desupon.app"
-        ],
-        "action": "route",
-        "outbound": "proxy"
-      }
-    ],
-    "final": "proxy",
-    "auto_detect_interface": true,
-    "default_domain_resolver": {
-      "server": "local",
-      "strategy": "ipv4_only"
+  "proxy-groups": [
+    {
+      "name": "proxy",
+      "type": "select",
+      "proxies": [
+        "n-bd0e797fe9ebb8fa",
+        "n-4cb7c2198d8bd600",
+        "n-58098976f926abcb",
+        "n-effac804ac2487b2"
+      ]
     }
-  },
-  "experimental": {
-    "cache_file": {
-      "enabled": true
+  ],
+  "rules": [
+    "PROCESS-NAME,moe.desupon.app,proxy",
+    "MATCH,proxy"
+  ],
+  "sniffer": {
+    "enable": true,
+    "override-destination": false,
+    "sniff": {
+      "HTTP": {
+        "ports": [
+          "80",
+          "8080-8880"
+        ]
+      },
+      "TLS": {
+        "ports": [
+          "443",
+          "8443"
+        ]
+      },
+      "QUIC": {
+        "ports": [
+          "443",
+          "8443"
+        ]
+      }
     }
   }
 }

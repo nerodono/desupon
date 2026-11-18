@@ -35,7 +35,7 @@ data class RuleSetInfo(
 }
 
 /**
- * Rule-sets by the [moe.desupon.model.routing.SplitRule.value] of rule-set rules: bundled `.srs` copied to [dir], since the core loads
+ * Rule-sets by the [moe.desupon.model.routing.SplitRule.value] of rule-set rules: bundled `.txt` copied to [dir], since the core loads
  * rule-sets from paths only, each overridden by the converted category of the same name while a downloaded database lists it.
  */
 class RuleSetStore(private val assets: AssetManager, private val dir: File, private val geo: GeoDataFiles) {
@@ -124,7 +124,7 @@ class RuleSetStore(private val assets: AssetManager, private val dir: File, priv
         const val GEOSITE_TLD_RU = "geosite-tld-ru"
         const val GEOIP_RU = "geoip-ru"
         const val ASSET_DIR = "ruleset"
-        private const val EXT = ".srs"
+        private const val EXT = ".txt"
 
         private val BUNDLED = listOf(
             Bundled(GEOSITE_CATEGORY_RU, domainBased = true),

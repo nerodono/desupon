@@ -13,6 +13,7 @@ import moe.desupon.data.fetch.FetchError
 import moe.desupon.data.fetch.FetchTrigger
 import moe.desupon.data.fetch.SubscriptionFetcher
 import moe.desupon.data.inMemoryDb
+import moe.desupon.model.node.Capability
 import moe.desupon.model.subscription.SubId
 import moe.desupon.model.subscription.SubscriptionKind
 import moe.desupon.model.subscription.UserInfo
@@ -92,6 +93,22 @@ class SubscriptionRepositoryTest {
         assertNull(entry.info.lastError)
         assertEquals(listOf("A", "B"), nodes.snapshot().map { it.displayName })
         assertEquals(setOf(id), nodes.snapshot().first().subs)
+    }
+
+    @Test
+    fun profilesSavedByThePreviousCoreAreRecheckedWithoutChangingTheirContent() = runTest {
+        val link = "juicity://00000000-0000-4000-8000-000000000001:secret@j.example.org:443?sni=j.example.org"
+        val imported = assertIs<ConfigImportResult.Imported>(repo.importConfigs(link))
+        val stored = db.nodeDao().getPool().single().node
+        // Simulate a profile imported by sing-box before the application was upgraded.
+        db.nodeDao().upsertNodes(listOf(stored.copy(capability = Capability.SUPPORTED.name, unsupportedReason = null)))
+
+        val node = nodes.snapshot().single()
+        assertEquals(Capability.UNSUPPORTED, node.capability)
+        assertTrue(nodes.unsupportedReasons().getValue(node.id).contains("Juicity", ignoreCase = true))
+        assertEquals(stored.outboundJson, node.outboundJson.raw())
+        assertEquals(link, repo.configSource(imported.ids.single()))
+        assertEquals(Capability.SUPPORTED.name, db.nodeDao().getPool().single().node.capability)
     }
 
     @Test

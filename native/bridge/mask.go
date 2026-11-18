@@ -6,7 +6,7 @@ import (
 )
 
 var (
-	secretKeyPattern  = regexp.MustCompile(`(?i)\b(private_key|preshared_key|public_key|password|passwd|token|access_token|secret|key|uuid|auth|client_?id|cid|link|links|join)(["']?\s*[=:]\s*["']?)[^\s&"',;}\]]+`)
+	secretKeyPattern  = regexp.MustCompile(`(?i)\b(private[_-]key|pre[-_]?shared[_-]key|public[_-]key|short[_-]id|auth[_-]str|obfs[_-]password|header[_-]protection[_-]key|password|passwd|token|access_token|secret|key|uuid|auth|client_?id|cid|link|links|join)(["']?\s*[=:]\s*["']?)[^\s&"',;}\]]+`)
 	joinLinkPattern   = regexp.MustCompile(`(?i)(/call/join/)[^\s?#&"'/]+`)
 	userInfoPattern   = regexp.MustCompile(`//[^/@\s]+@`)
 	opaqueSecretRegex = []*regexp.Regexp{

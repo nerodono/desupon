@@ -71,7 +71,7 @@ class ConfigFormTest {
     @Test
     fun `every form protocol round-trips without changes`() {
         val failures = ArrayList<String>()
-        for ((label, link) in links) {
+        for ((label, link) in links.filterKeys { !it.startsWith("juicity") }) {
             val original = node(link)
             assertEquals(Capability.SUPPORTED, original.capability, label)
             val form = formOf(link)
@@ -147,7 +147,7 @@ class ConfigFormTest {
     @Test
     fun `every form protocol has a round-trip case`() {
         val covered = links.values.mapNotNull { ConfigForm.from(ConfigParser.read(it, SubId(0)))?.protocol }.toSet()
-        assertEquals(FormProtocol.entries.toSet(), covered)
+        assertEquals(FormProtocol.entries.toSet() - FormProtocol.JUICITY, covered)
     }
 
     @Test
@@ -179,12 +179,11 @@ class ConfigFormTest {
             FormProtocol.WIREGUARD to ConfigForm.blank(FormProtocol.WIREGUARD).set(Field.SERVER, "wg.example.com")
                 .set(Field.PRIVATE_KEY, wgPrivate).set(Field.PUBLIC_KEY, wgPublic).set(Field.ADDRESS, "10.0.0.2/32, fd00::2"),
             FormProtocol.HYSTERIA to ConfigForm.blank(FormProtocol.HYSTERIA).set(Field.SERVER, "h1.example.com"),
-            FormProtocol.JUICITY to ConfigForm.blank(FormProtocol.JUICITY).set(Field.SERVER, "j.example.com").set(Field.UUID, uuid).set(Field.PASSWORD, "pw"),
             FormProtocol.ANYTLS to ConfigForm.blank(FormProtocol.ANYTLS).set(Field.SERVER, "a.example.com").set(Field.PASSWORD, "pw"),
             FormProtocol.SOCKS to ConfigForm.blank(FormProtocol.SOCKS).set(Field.SERVER, "s.example.com"),
             FormProtocol.HTTP to ConfigForm.blank(FormProtocol.HTTP).set(Field.SERVER, "p.example.com").set(Field.USERNAME, "u").set(Field.PASSWORD, "p"),
         )
-        assertEquals(FormProtocol.entries.toSet(), filled.keys)
+        assertEquals(FormProtocol.entries.toSet() - FormProtocol.JUICITY, filled.keys)
         for ((p, form) in filled) {
             assertEquals(emptyMap(), form.validate().errors, "$p")
             val n = node(form.name("Мой").toText())
@@ -380,7 +379,8 @@ class ConfigFormTest {
         assertEquals(UiText.Res(R.string.subs_form_error_required), err(hy1.set(Field.UP_MBPS, ""), Field.UP_MBPS))
         assertNull(err(hy1, Field.OBFS_PASSWORD), "xplus is optional")
 
-        val juicity = formOf(links.getValue("juicity pinned"))
+        assertNull(ConfigForm.from(ConfigParser.read(links.getValue("juicity pinned"), SubId(0))))
+        val juicity = ConfigForm.blank(FormProtocol.JUICITY).set(Field.PIN_SHA256, pin)
         assertTrue(Field.INSECURE !in juicity.fields(), "a pin replaces CA checks")
         assertTrue(Field.INSECURE in juicity.set(Field.PIN_SHA256, "").fields())
         assertNull(juicity.switch(Field.INSECURE, true).toOutbound()["tls"]!!.jsonObject["insecure"])

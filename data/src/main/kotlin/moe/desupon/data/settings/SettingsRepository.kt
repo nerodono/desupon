@@ -31,7 +31,7 @@ import java.io.File
 enum class ThemePreference { SYSTEM, LIGHT, DARK }
 
 /** How much of the core log is kept, from least to most. */
-enum class LogVerbosity { ERRORS, WARNINGS, INFO, DEBUG }
+enum class LogVerbosity { OFF, ERRORS, WARNINGS, INFO, DEBUG }
 
 data class UiSettings(
     val theme: ThemePreference = ThemePreference.SYSTEM,
@@ -106,7 +106,7 @@ class SettingsRepository(private val store: DataStore<Preferences>) : SettingsPo
     }.distinctUntilChanged()
 
     val logVerbosity: Flow<LogVerbosity> = store.data.map { p ->
-        p[LOG_VERBOSITY]?.let { v -> LogVerbosity.entries.firstOrNull { it.name == v } } ?: LogVerbosity.WARNINGS
+        p[LOG_VERBOSITY]?.let { v -> LogVerbosity.entries.firstOrNull { it.name == v } } ?: LogVerbosity.OFF
     }.distinctUntilChanged()
 
     /** Survives [resetAll]. */

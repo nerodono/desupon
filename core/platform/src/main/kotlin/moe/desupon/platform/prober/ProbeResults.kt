@@ -10,7 +10,7 @@ import org.json.JSONObject
 /** Converts core probe output into model results. */
 object ProbeResults {
     /** Outbound types the core probe skips; they never appear in its results. */
-    private val skippedTypes = setOf("direct", "block", "dns", "selector", "urltest")
+    private val skippedTypes = setOf("direct", "reject", "compatible")
 
     fun stage(core: String?): ProbeStage = when (core) {
         "tls" -> ProbeStage.TLS
@@ -68,13 +68,15 @@ object ProbeResults {
             return emptyList()
         }
         val tags = mutableListOf<String>()
-        config.optJSONArray("outbounds")?.forEachObject { o ->
-            if (o.optString("type") !in skippedTypes) o.optString("tag").takeIf { it.isNotEmpty() }?.let(tags::add)
+        config.optJSONArray("proxies")?.forEachObject { o ->
+            if (o.optString("type") !in skippedTypes) o.optString("name").takeIf { it.isNotEmpty() }?.let(tags::add)
         }
-        config.optJSONArray("endpoints")?.forEachObject { o ->
-            o.optString("tag").takeIf { it.isNotEmpty() }?.let(tags::add)
+        // Auxiliary dialer hops are named after their root node: n-<id>-1, -2, ... .
+        val roots = tags.toSet()
+        return tags.filterNot { name ->
+            val split = name.lastIndexOf('-')
+            split > 1 && name.substring(split + 1).toIntOrNull() != null && name.substring(0, split) in roots
         }
-        return tags
     }
 
     private fun JSONObject.millis(key: String): Int = optLong(key).coerceIn(0, Int.MAX_VALUE.toLong()).toInt()

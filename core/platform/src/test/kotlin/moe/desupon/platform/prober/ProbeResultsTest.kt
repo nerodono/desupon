@@ -64,10 +64,11 @@ class ProbeResultsTest {
     @Test
     fun probedTagsSkipGroupsAndDirect() {
         val config = """
-            {"outbounds":[
-              {"type":"vless","tag":"n-a"},{"type":"direct","tag":"direct"},
-              {"type":"selector","tag":"proxy"},{"type":"urltest","tag":"auto"},{"type":"hysteria2","tag":"n-b"}],
-             "endpoints":[{"type":"wireguard","tag":"n-c"}]}
+            {"proxies":[
+              {"type":"vless","name":"n-a"},{"type":"direct","name":"direct"},
+              {"type":"ss","name":"n-a-1"},{"type":"hysteria2","name":"n-b"},
+              {"type":"wireguard","name":"n-c"}],
+             "proxy-groups":[{"type":"select","name":"proxy"}]}
         """.trimIndent()
         assertEquals(listOf("n-a", "n-b", "n-c"), ProbeResults.probedTags(config))
         assertEquals(emptyList(), ProbeResults.probedTags("not json"))

@@ -3,7 +3,6 @@ package bridge
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,12 +15,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/sagernet/sing-box/common/srs"
-	C "github.com/sagernet/sing-box/constant"
-	"github.com/sagernet/sing-box/log"
-	"github.com/sagernet/sing-box/option"
-	R "github.com/sagernet/sing-box/route/rule"
-	E "github.com/sagernet/sing/common/exceptions"
+	"github.com/metacubex/mihomo/rules"
+	"github.com/metacubex/mihomo/rules/common"
+	E "github.com/metacubex/sing/common/exceptions"
+	"go4.org/netipx"
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
@@ -60,7 +57,7 @@ func GeoDataIndex(datPath, kind string) (string, error) {
 	return geoCall(func() (string, error) { return geoIndex(datPath, kind) })
 }
 
-// GeoDataConvert writes <outDir>/<name>.srs for every name of namesJSON and returns JSON [{name, count, skipped}]; no file is replaced unless all of them convert and load.
+// GeoDataConvert writes <outDir>/<name>.txt for every name of namesJSON and returns JSON [{name, count, skipped}]; no file is replaced unless all of them convert and load.
 func GeoDataConvert(datPath, kind, namesJSON, outDir string) (string, error) {
 	return geoCall(func() (string, error) {
 		// The largest categories leave hundreds of megabytes of garbage in the process that runs the tunnel.
@@ -145,7 +142,7 @@ func geoConvert(datPath, kind, namesJSON, outDir string) (string, error) {
 	}()
 	out := make([]geoConverted, 0, len(wanted))
 	for _, name := range wanted {
-		temp := filepath.Join(outDir, name+".srs.tmp")
+		temp := filepath.Join(outDir, name+".txt.tmp")
 		temps = append(temps, temp)
 		converted, err := d.convert(byName[name], temp)
 		if err != nil {
@@ -157,11 +154,14 @@ func geoConvert(datPath, kind, namesJSON, outDir string) (string, error) {
 		out = append(out, converted)
 	}
 	for i, name := range wanted {
-		if err := os.Rename(temps[i], filepath.Join(outDir, name+".srs")); err != nil {
+		if err := os.Rename(temps[i], filepath.Join(outDir, name+".txt")); err != nil {
 			return "", E.Cause(err, "geodata: install ", name)
 		}
 	}
 	temps = nil
+	if err := refreshRuleProviders(); err != nil {
+		return "", err
+	}
 	content, err := json.Marshal(out)
 	return string(content), err
 }
@@ -185,17 +185,32 @@ func writeSynced(path string, write func(io.Writer) error) error {
 	return err
 }
 
-// loadRuleSet builds the set the way the core does on start and on hot reload.
+// Validate exactly the format the embedded core will load.
 func loadRuleSet(path, tag string) error {
-	set, err := R.NewLocalRuleSet(context.Background(), log.NewNOPFactory().Logger(), tag, option.RuleSet{
-		Type:         C.RuleSetTypeLocal,
-		Format:       C.RuleSetFormatBinary,
-		LocalOptions: option.LocalRuleSet{Path: path},
-	})
+	f, err := os.Open(path)
 	if err != nil {
 		return err
 	}
-	return set.Close()
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 4096), maxGeoItem)
+	for sc.Scan() {
+		line := sc.Text()
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(tag, "geoip-") {
+			if _, err := netip.ParsePrefix(line); err != nil {
+				return err
+			}
+		} else {
+			tp, payload, target, params := common.ParseRulePayload(line, false)
+			if _, err := rules.ParseRule(tp, payload, target, params, nil); err != nil {
+				return err
+			}
+		}
+	}
+	return sc.Err()
 }
 
 type geoEntry struct {
@@ -354,87 +369,84 @@ func (d *geoData) convert(e geoEntry, path string) (geoConverted, error) {
 }
 
 func (d *geoData) convertIP(e geoEntry, path string) (geoConverted, error) {
-	converted := geoConverted{Name: e.name}
-	var rule option.DefaultHeadlessRule
-	var err error
-	rule.Invert, err = d.walk(e, func(item []byte) error {
+	out := geoConverted{Name: e.name}
+	var set netipx.IPSetBuilder
+	reverse, err := d.walk(e, func(item []byte) error {
 		prefix, err := parseGeoCIDR(item)
 		if err != nil {
 			return err
 		}
-		rule.IPCIDR = append(rule.IPCIDR, prefix.String())
-		converted.Count++
+		set.AddPrefix(prefix)
+		out.Count++
 		return nil
 	})
 	if err != nil {
-		return converted, err
+		return out, err
 	}
-	// A rule without conditions fails to load, so an empty category has no rules at all.
-	var plain option.PlainRuleSet
-	switch {
-	case len(rule.IPCIDR) > 0:
-		plain.Rules = []option.HeadlessRule{{Type: C.RuleTypeDefault, DefaultOptions: rule}}
-	case rule.Invert:
-		// v2ray's reverse match of nothing matches every address.
-		plain.Rules = []option.HeadlessRule{{Type: C.RuleTypeDefault, DefaultOptions: option.DefaultHeadlessRule{IPCIDR: []string{"0.0.0.0/0", "::/0"}}}}
+	if reverse {
+		set.Complement()
 	}
-	return converted, writeSynced(path, func(w io.Writer) error {
-		return srs.Write(w, plain, C.RuleSetVersionCurrent)
+	ips, err := set.IPSet()
+	if err != nil {
+		return out, err
+	}
+	return out, writeSynced(path, func(w io.Writer) error {
+		for _, p := range ips.Prefixes() {
+			if _, err := fmt.Fprintln(w, p.String()); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
-
 func (d *geoData) convertSite(e geoEntry, path string) (geoConverted, error) {
-	converted := geoConverted{Name: e.name}
-	var set geoSiteSet
-	_, err := d.walk(e, func(item []byte) error {
-		typ, value, err := domainFields(item)
-		if err != nil {
+	out := geoConverted{Name: e.name}
+	err := writeSynced(path, func(w io.Writer) error {
+		_, err := d.walk(e, func(item []byte) error {
+			typ, raw, err := domainFields(item)
+			if err != nil {
+				return err
+			}
+			line, ok := domainRule(typ, raw)
+			if !ok {
+				out.Skipped++
+				return nil
+			}
+			out.Count++
+			_, err = fmt.Fprintln(w, line)
 			return err
-		}
-		if set.add(typ, value) {
-			converted.Count++
-		} else {
-			converted.Skipped++
-		}
-		return nil
+		})
+		return err
 	})
-	if err != nil {
-		return converted, err
-	}
-	return converted, writeSynced(path, func(w io.Writer) error {
-		return writeGeoSiteSet(w, &set)
-	})
+	return out, err
 }
-
-// add maps a v2ray domain onto the rule and reports whether it was kept; attributes are ignored.
-func (s *geoSiteSet) add(typ uint64, raw []byte) bool {
-	if len(raw) == 0 || !utf8.Valid(raw) {
-		return false
+func domainRule(typ uint64, raw []byte) (string, bool) {
+	if len(raw) == 0 || !utf8.Valid(raw) || bytes.ContainsAny(raw, "\r\n") {
+		return "", false
 	}
+	value := string(raw)
 	if typ == geoDomainRegex {
-		value := string(raw)
 		if _, err := regexp.Compile(value); err != nil {
-			return false
+			return "", false
 		}
-		s.regexes = append(s.regexes, value)
-		return true
+		return "DOMAIN-REGEX," + value, true
 	}
-	// Control characters collide with the label sentinels of the core's domain matcher.
-	if bytes.ContainsFunc(raw, func(r rune) bool { return r <= ' ' || r == 0x7f }) {
-		return false
+	if bytes.ContainsFunc(raw, func(r rune) bool { return r <= ' ' || r == 0x7f || r == ',' }) {
+		return "", false
 	}
-	raw = lowerDomain(raw)
+	value = strings.ToLower(value)
 	switch typ {
 	case geoDomainPlain:
-		s.keywords = append(s.keywords, string(raw))
+		return "DOMAIN-KEYWORD," + value, true
 	case geoDomainRoot:
-		s.addSuffix(raw)
+		if strings.HasPrefix(value, ".") {
+			return "DOMAIN-REGEX," + regexp.QuoteMeta(value) + "$", true
+		}
+		return "DOMAIN-SUFFIX," + value, true
 	case geoDomainFull:
-		s.addDomain(raw)
-	default:
-		return false
+		return "DOMAIN," + value, true
 	}
-	return true
+	return "", false
 }
 
 func parseGeoCIDR(item []byte) (netip.Prefix, error) {
@@ -659,5 +671,19 @@ func (w *wireReader) skip(typ protowire.Type, end int64) error {
 		return errGeoMalformed
 	}
 	w.seek(w.off + n)
+	return nil
+}
+
+func refreshRuleProviders() error {
+	coreMu.Lock()
+	defer coreMu.Unlock()
+	if activeEngine == nil {
+		return nil
+	}
+	for _, p := range activeEngine.cfg.RuleProviders {
+		if err := p.Update(); err != nil {
+			return err
+		}
+	}
 	return nil
 }

@@ -19,6 +19,7 @@ import moe.desupon.model.probe.Throughput
 import moe.desupon.platform.libbox.CoreRuntime
 import moe.desupon.platform.log.Redactor
 import moe.desupon.platform.net.NetworkObserver
+import moe.desupon.platform.net.bindNativeSocket
 import org.json.JSONObject
 import java.net.NetworkInterface
 import moe.desupon.brain.port.ProbeRequest as PoolRequest
@@ -58,7 +59,7 @@ private val BridgePoolCall = PoolProbeCall { input, protector ->
     Bridge.probe(request, Protector { fd -> protector.protect(fd) })
 }
 
-/** [Prober] over the core bridge: a private TUN-less box for pools, the running box for single outbounds. */
+/** [Prober] over the core bridge: independent Mihomo adapters for pools, the running engine for single proxies. */
 class BridgeProber internal constructor(
     context: Context,
     private val runtime: CoreRuntime,
@@ -81,6 +82,7 @@ class BridgeProber internal constructor(
     override suspend fun probePool(request: PoolRequest, protector: SocketProtector): Map<String, ProbeResult> {
         val nodes = request.nodesJson.raw()
         val target = withContext(io) { resolveNetwork(request) }
+        if (request.network != null && target == null) return failAll(nodes, "requested network is no longer available")
         val dns = request.dnsCsv.ifBlank { target?.dns?.joinToString(",").orEmpty() }
         if (dns.isBlank()) return failAll(nodes, "no DNS server of the underlying network")
         val input = PoolProbeInput(
@@ -94,15 +96,18 @@ class BridgeProber internal constructor(
             ipv4Only = request.ipv4Only,
             timeoutsJson = if (request.timeouts.isEmpty()) "" else JSONObject(request.timeouts.toMap()).toString(),
         )
-        val attempt = blocking.async { runCatching { ProbeResults.parse(poolCall.probe(input, protector)) } }
+        val pinned = SocketProtector { fd ->
+            protector.protect(fd) && (target?.network?.bindNativeSocket(fd) ?: true)
+        }
+        val attempt = blocking.async { runCatching { ProbeResults.parse(poolCall.probe(input, pinned)) } }
         return attempt.await().getOrElse { e -> failAll(nodes, Redactor.message(e)) }
     }
 
     override suspend fun probeLive(tag: String, url: String, timeoutMs: Int): ProbeResult {
-        val server = runtime.server ?: return ProbeResult.Fail(ProbeStage.TRANSPORT, "service is not running")
+        val engine = runtime.engine ?: return ProbeResult.Fail(ProbeStage.TRANSPORT, "service is not running")
         val attempt = blocking.async {
             try {
-                val r = Bridge.probeOutbound(server, tag, url, timeoutMs)
+                val r = Bridge.probeOutbound(engine, tag, url, timeoutMs)
                 ProbeResults.of(r.ok, r.stage, r.code, r.rttMs, r.error, r.connectMs, r.firstMs, r.warm)
             } catch (e: Exception) {
                 ProbeResult.Fail(ProbeStage.TRANSPORT, Redactor.message(e))
@@ -112,10 +117,10 @@ class BridgeProber internal constructor(
     }
 
     override suspend fun throughputLive(tag: String, url: String, maxBytes: Int, timeoutMs: Int): Throughput? {
-        val server = runtime.server ?: return null
+        val engine = runtime.engine ?: return null
         val attempt = blocking.async {
             try {
-                val r = Bridge.throughputOutbound(server, tag, url, maxBytes, timeoutMs)
+                val r = Bridge.throughputOutbound(engine, tag, url, maxBytes, timeoutMs)
                 Throughput(r.ok, r.bytes, r.bodyMs)
             } catch (_: Exception) {
                 null
@@ -129,18 +134,18 @@ class BridgeProber internal constructor(
         return ProbeResults.probedTags(nodes).associateWith { fail }
     }
 
-    private class Target(val name: String, val index: Int, val dns: List<String>)
+    private class Target(val network: Network, val name: String, val index: Int, val dns: List<String>)
 
     private fun resolveNetwork(request: PoolRequest): Target? {
         val current = observer.current.value
         val network: Network = request.network?.let { Network.fromNetworkHandle(it.netId) }
-            ?: return current?.let { Target(it.interfaceName, it.interfaceIndex.coerceAtLeast(0), it.dnsServers) }
+            ?: return current?.let { Target(it.network, it.interfaceName, it.interfaceIndex.coerceAtLeast(0), it.dnsServers) }
         if (current != null && current.network == network) {
-            return Target(current.interfaceName, current.interfaceIndex.coerceAtLeast(0), current.dnsServers)
+            return Target(network, current.interfaceName, current.interfaceIndex.coerceAtLeast(0), current.dnsServers)
         }
         val link = connectivity.getLinkProperties(network) ?: return null
         val name = link.interfaceName.orEmpty()
         val index = runCatching { NetworkInterface.getByName(name)?.index }.getOrNull() ?: 0
-        return Target(name, index, link.dnsServers.mapNotNull { it.hostAddress })
+        return Target(network, name, index, link.dnsServers.mapNotNull { it.hostAddress })
     }
 }

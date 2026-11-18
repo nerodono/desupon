@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 
 # name|url|tag|commit
 DEPS=(
-  "sing-box-extended|https://github.com/shtorm-7/sing-box-extended.git|v1.14.3-extended-2.7.3|d9442d14b19ddd02605bf3ee893a171947038e19"
+  "mihomo|https://github.com/MetaCubeX/mihomo.git|v1.19.34|0455d0d28c4526937380505153e65a843d8612e8"
   "free-turn-proxy|https://github.com/hackdiaz-dev/free-turn-proxy.git|v4.1.0|465486ba96c4c2ff93443682ec900510b2e0ff9e"
 )
 

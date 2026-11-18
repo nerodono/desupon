@@ -36,7 +36,8 @@ class SelectionRepositoryTest {
 
     private fun node(id: String, country: String? = null, capability: String = "SUPPORTED") = NodeEntity(
         id = id, protocol = "TROJAN", displayName = id, country = country, capability = capability,
-        outboundJson = "{}", isEndpoint = false, udpOnly = false, labels = "", unsupportedReason = null,
+        outboundJson = """{"type":"trojan","server":"example.org","server_port":443,"password":"test","tls":{"enabled":true}}""",
+        isEndpoint = false, udpOnly = false, labels = "", unsupportedReason = null,
     )
 
     private suspend fun nodes(sub: SubId, vararg n: NodeEntity) = db.nodeDao().replaceForSubscription(sub.value, n.toList())

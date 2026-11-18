@@ -60,7 +60,7 @@ class MigrationTest {
         )
         db.execSQL(
             "INSERT INTO node (id, protocol, displayName, country, capability, outboundJson, isEndpoint, udpOnly, labels) " +
-                "VALUES ('n1', 'TROJAN', 'NL-1', 'NL', 'SUPPORTED', '{}', 0, 0, '')",
+                """VALUES ('n1', 'TROJAN', 'NL-1', 'NL', 'SUPPORTED', '{"type":"trojan","server":"example.org","server_port":443,"password":"test","tls":{"enabled":true}}', 0, 0, '')""",
         )
         db.execSQL("INSERT INTO node_sub (nodeId, subId, position) VALUES ('n1', 1, 0)")
         db.execSQL(

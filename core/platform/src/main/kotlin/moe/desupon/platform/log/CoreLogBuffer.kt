@@ -65,14 +65,14 @@ class CoreLogBuffer(
     }
 
     private fun append(entry: CoreLogEntry) {
-        if (entry.level.core > keep.core) return
-        add { LogLine.Entry(it, clock(), entry.level, entry.message) }
+        if (keep == CoreLogLevel.OFF || entry.level == CoreLogLevel.OFF || entry.level.core > keep.core) return
+        add { LogLine.Entry(it, entry.atMs ?: clock(), entry.level, entry.message) }
     }
 
     /** Marks starts and stops; the report made on subscribing counts only when the core is already running. */
     private fun onAttach(value: Boolean) {
         val previous = synchronized(lines) { attached.also { attached = value } }
-        if (previous == value || (previous == null && !value)) return
+        if (keep == CoreLogLevel.OFF || previous == value || (previous == null && !value)) return
         add { LogLine.Session(it, clock(), value) }
     }
 
@@ -87,7 +87,7 @@ class CoreLogBuffer(
     companion object {
         const val CAPACITY = 2_000
 
-        /** Errors, warnings and the core's start notices. */
-        val DEFAULT_THRESHOLD = CoreLogLevel.NOTICE
+        /** Logging starts only after the user opts in. */
+        val DEFAULT_THRESHOLD = CoreLogLevel.OFF
     }
 }

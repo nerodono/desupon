@@ -27,12 +27,13 @@ val platformModule = module {
     single { CoreRuntime(androidContext(), get()) }
     single { LibboxCommand(androidContext(), get()) } bind LibboxControl::class
     single {
+        val runtime = get<CoreRuntime>()
         CoreLogBuffer(
-            source = get<LibboxCommand>().logs,
-            sessions = get<CoreRuntime>()::onAttachChanged,
+            source = runtime.logs,
+            sessions = runtime::onAttachChanged,
             threshold = getOrNull<CoreLogThreshold>()?.levels() ?: flowOf(CoreLogBuffer.DEFAULT_THRESHOLD),
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
-            setSourceLevel = get<CoreRuntime>()::setLogLevel,
+            setSourceLevel = runtime::setLogLevel,
         )
     }
     single<Prober> { BridgeProber(androidContext(), get(), get()) }

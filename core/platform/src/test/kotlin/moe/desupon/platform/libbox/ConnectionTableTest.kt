@@ -33,6 +33,18 @@ class ConnectionTableTest {
     }
 
     @Test
+    fun activeSnapshotsRetainDisappearedConnectionsAndReplaceCumulativeCounters() {
+        val table = ConnectionTable(closedRetentionMs = 1_000)
+        val first = conn("1", "n-a", listOf("proxy", "n-a"), up = 10)
+        table.snapshot(listOf(first), 0)
+        assertEquals(20, table.snapshot(listOf(first.copy(uplinkTotal = 20)), 100).single().uplinkTotal)
+        val closed = table.snapshot(emptyList(), 200).single()
+        assertTrue(closed.closed)
+        assertEquals(20, closed.uplinkTotal)
+        assertEquals(emptyList(), table.snapshot(emptyList(), 1_201))
+    }
+
+    @Test
     fun updateForUnknownIdIsIgnored() {
         assertEquals(emptyList(), ConnectionTable().apply(false, listOf(ConnEvent.Update("x", 1, 1)), 0))
     }

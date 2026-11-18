@@ -99,6 +99,9 @@ internal data class ConfigDraft(
             val reason = node?.let { read.unsupportedReasons[it.id] } ?: "?"
             return copy(form = checked, error = UiText.Res(R.string.subs_form_unsupported, listOf(reason)))
         }
+        moe.desupon.config.ConfigGenerator().rejectionReason(node)?.let { reason ->
+            return copy(form = checked, error = UiText.Res(R.string.subs_form_unsupported, listOf(reason)))
+        }
         return copy(form = checked, error = null)
     }
 

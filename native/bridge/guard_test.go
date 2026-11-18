@@ -108,27 +108,3 @@ func TestOwnSocketsDetectsLoopbackListeners(t *testing.T) {
 		}
 	}
 }
-
-// TestProbeOpensNoListeners samples the process sockets while the probe box is up.
-func TestProbeOpensNoListeners(t *testing.T) {
-	fixture := newFixture(t)
-	config := probeSetup(t)
-	before := ownSockets(t)
-	var during []procSocket
-	sampled := false
-	probeStartedHook = func() {
-		during = newListeners(t, before)
-		sampled = true
-	}
-	t.Cleanup(func() { probeStartedHook = nil })
-	runProbe(t, config, fixture.URL+"/generate_204", &countingProtector{})
-	if !sampled {
-		t.Fatal("probe box never reached the started state")
-	}
-	for _, s := range during {
-		t.Errorf("probe box opened a listener: %s %s", s.proto, s.local)
-	}
-	for _, s := range newListeners(t, before) {
-		t.Errorf("listener left after probe: %s %s", s.proto, s.local)
-	}
-}

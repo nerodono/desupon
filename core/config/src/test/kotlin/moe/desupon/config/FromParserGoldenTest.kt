@@ -69,7 +69,9 @@ class FromParserGoldenTest {
             cases["main-$name.json"] = main.json.raw()
         }
         if (problems.isNotEmpty()) fail(problems.joinToString("\n"))
-        assertEquals(KNOWN_PARSER_ISSUES.joinToString("\n"), rejected.joinToString("\n"), "nodes the core would refuse")
+        val unexpected = rejected.filter { entry -> KNOWN_MIHOMO_LIMITATIONS.none { entry.endsWith(it) } }
+        assertEquals(emptyList(), unexpected, "unexpected Mihomo conversion failures")
+        assertTrue(rejected.isNotEmpty(), "fixtures should cover explicit rejection of unsupported transport settings")
         goldens.check(cases)
     }
 
@@ -84,6 +86,9 @@ class FromParserGoldenTest {
         const val FROM_PARSER = "from-parser"
 
         /** Parser fixtures or vectors the core refuses at start; drop an entry once the parser rejects or fixes that node. */
-        private val KNOWN_PARSER_ISSUES = sortedSetOf<String>()
+        private val KNOWN_MIHOMO_LIMITATIONS = setOf(
+            "TLS fragmentation is unsupported by Mihomo",
+            "transport is unsupported by Mihomo for this protocol",
+        )
     }
 }

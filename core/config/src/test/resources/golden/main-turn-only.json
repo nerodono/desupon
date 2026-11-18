@@ -1,105 +1,116 @@
 {
-  "log": {
-    "level": "warn"
+  "mode": "rule",
+  "log-level": "silent",
+  "ipv6": true,
+  "port": 0,
+  "socks-port": 0,
+  "mixed-port": 0,
+  "redir-port": 0,
+  "tproxy-port": 0,
+  "allow-lan": false,
+  "find-process-mode": "always",
+  "profile": {
+    "store-selected": false,
+    "store-fake-ip": false
   },
   "dns": {
-    "servers": [
-      {
-        "type": "local",
-        "tag": "local"
-      },
-      {
-        "type": "https",
-        "tag": "remote",
-        "server": "1.1.1.1",
-        "detour": "proxy"
-      }
+    "enable": true,
+    "ipv6": true,
+    "enhanced-mode": "redir-host",
+    "use-hosts": false,
+    "use-system-hosts": false,
+    "default-nameserver": [
+      "system"
     ],
-    "final": "remote",
-    "strategy": "prefer_ipv4"
+    "proxy-server-nameserver": [
+      "system"
+    ],
+    "direct-nameserver": [
+      "system"
+    ],
+    "nameserver": [
+      "https://1.1.1.1/dns-query#proxy"
+    ],
+    "fake-ip-range": "198.19.250.1/30"
   },
-  "inbounds": [
+  "tun": {
+    "enable": true,
+    "stack": "gvisor",
+    "mtu": 1500,
+    "auto-route": false,
+    "auto-detect-interface": false,
+    "dns-hijack": [
+      "any:53",
+      "tcp://any:53"
+    ],
+    "inet4-address": [
+      "198.19.250.1/30"
+    ],
+    "inet6-address": [
+      "fdc8:6e1a:9d3f::1/126"
+    ]
+  },
+  "proxies": [
     {
-      "type": "tun",
-      "tag": "tun-in",
-      "address": [
-        "198.19.250.1/30",
-        "fdc8:6e1a:9d3f::1/126"
-      ],
-      "mtu": 1500,
-      "auto_route": true,
-      "stack": "gvisor"
-    }
-  ],
-  "outbounds": [
-    {
-      "type": "selector",
-      "tag": "proxy",
-      "outbounds": [
-        "n-effac804ac2487b2"
-      ],
-      "default": "n-effac804ac2487b2",
-      "interrupt_exist_connections": true
-    },
-    {
-      "type": "direct",
-      "tag": "direct"
-    }
-  ],
-  "endpoints": [
-    {
+      "name": "n-effac804ac2487b2",
       "type": "wireguard",
-      "tag": "n-effac804ac2487b2",
+      "ip-version": "ipv4-prefer",
+      "udp": true,
+      "private-key": "ERERERERERERERERERERERERERERERERERERERERERE=",
       "mtu": 1408,
-      "address": [
-        "10.66.0.2/32"
-      ],
-      "private_key": "ERERERERERERERERERERERERERERERERERERERERERE=",
+      "ip": "10.66.0.2",
       "peers": [
         {
-          "address": "198.51.100.10",
+          "server": "198.51.100.10",
           "port": 51820,
-          "public_key": "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI=",
-          "pre_shared_key": "MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM=",
-          "allowed_ips": [
+          "public-key": "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI=",
+          "pre-shared-key": "MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM=",
+          "allowed-ips": [
             "0.0.0.0/0",
             "::/0"
           ]
         }
       ],
-      "domain_resolver": {
-        "server": "local",
-        "strategy": "prefer_ipv4"
+      "ip-stack": {
+        "mode": "gvisor"
       }
     }
   ],
-  "route": {
-    "rules": [
-      {
-        "action": "sniff"
-      },
-      {
-        "protocol": "dns",
-        "action": "hijack-dns"
-      },
-      {
-        "package_name": [
-          "moe.desupon.app"
-        ],
-        "action": "route",
-        "outbound": "proxy"
-      }
-    ],
-    "final": "proxy",
-    "auto_detect_interface": true,
-    "default_domain_resolver": {
-      "server": "local",
-      "strategy": "prefer_ipv4"
+  "proxy-groups": [
+    {
+      "name": "proxy",
+      "type": "select",
+      "proxies": [
+        "n-effac804ac2487b2"
+      ]
     }
-  },
-  "experimental": {
-    "cache_file": {
-      "enabled": true
+  ],
+  "rules": [
+    "PROCESS-NAME,moe.desupon.app,proxy",
+    "MATCH,proxy"
+  ],
+  "sniffer": {
+    "enable": true,
+    "override-destination": false,
+    "sniff": {
+      "HTTP": {
+        "ports": [
+          "80",
+          "8080-8880"
+        ]
+      },
+      "TLS": {
+        "ports": [
+          "443",
+          "8443"
+        ]
+      },
+      "QUIC": {
+        "ports": [
+          "443",
+          "8443"
+        ]
+      }
     }
   }
 }

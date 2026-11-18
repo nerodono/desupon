@@ -14,7 +14,7 @@ import moe.desupon.model.node.Node
 import moe.desupon.model.node.NodeId
 import moe.desupon.model.node.Protocol
 
-/** Per-node rules of the extended core, each confirmed against a live core or, for AmneziaWG values, its bundled WireGuard device. */
+/** Validation and normalization of the persisted node schema, before [MihomoProxy] converts it. */
 internal object NodeRules {
     const val DEFAULT_X_PADDING = "100-1000"
     const val VISION = "xtls-rprx-vision"

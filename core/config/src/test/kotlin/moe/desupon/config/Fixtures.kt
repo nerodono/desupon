@@ -249,8 +249,8 @@ object Fixtures {
     )
 
     val ruleSets = mapOf(
-        "geosite-ru" to LocalRuleSet("/data/user/0/moe.desupon.app/files/rules/geosite-ru.srs"),
-        "geoip-ru" to LocalRuleSet("/data/user/0/moe.desupon.app/files/rules/geoip-ru.srs", domainBased = false),
+        "geosite-ru" to LocalRuleSet("/data/user/0/moe.desupon.app/files/rules/geosite-ru.txt"),
+        "geoip-ru" to LocalRuleSet("/data/user/0/moe.desupon.app/files/rules/geoip-ru.txt", domainBased = false),
     )
 
     fun parse(json: String): JsonObject = Json.parseToJsonElement(json).jsonObject
@@ -258,7 +258,7 @@ object Fixtures {
     fun JsonObject.objects(key: String): List<JsonObject> = (this[key] as? JsonArray).orEmpty().map { it.jsonObject }
 
     fun JsonObject.byTag(tag: String): JsonObject =
-        (objects("outbounds") + objects("endpoints")).single { it["tag"]?.jsonPrimitive?.content == tag }
+        (objects("proxies") + objects("proxy-groups")).single { it["name"]?.jsonPrimitive?.content == tag }
 
     fun JsonElement.strings(): List<String> = jsonArray.map { it.jsonPrimitive.content }
 }

@@ -29,14 +29,14 @@ class StallDetectorTest {
     fun `direct connections cannot mask or trigger a stall`() {
         val samples = (0..25).map { i ->
             listOf(
-                conn("d", up = 1_000L * (i + 1), down = 0, chain = listOf("direct")),
+                conn("d", up = 1_000L * (i + 1), down = 0, chain = listOf("DIRECT")),
                 conn("p", up = 100, down = 100L * (i + 1)),
             )
         }
         assertEquals(emptyList(), run(samples))
         val masked = (0..25).map { i ->
             listOf(
-                conn("d", up = 100, down = 50_000L * (i + 1), chain = listOf("direct")),
+                conn("d", up = 100, down = 50_000L * (i + 1), chain = listOf("DIRECT")),
                 conn("p", up = 1_000L * (i + 1), down = 0),
             )
         }

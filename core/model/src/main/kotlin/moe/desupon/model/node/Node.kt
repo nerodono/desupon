@@ -13,7 +13,8 @@ data class Node(
     val country: String?,
     val capability: Capability,
     /**
-     * Normalized sing-box outbound (endpoint when [isEndpoint]) object without `tag`; the generator assigns [NodeId.tag].
+     * Stable imported outbound schema (based on sing-box, endpoint when [isEndpoint]) without `tag`.
+     * The config generator converts it to a Mihomo proxy named [NodeId.tag]; keeping this schema preserves saved profiles.
      * A chained node lists the outbounds it dials through, nearest first, under [CHAIN_KEY]; the generator links them with `detour`.
      */
     val outboundJson: Secret,

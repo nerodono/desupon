@@ -315,7 +315,7 @@ class SelectorBrainTest {
         h.connectOn(WIFI)
         val probesBefore = h.prober.live.size
         for (i in 0..30) {
-            h.libbox.connections.value = listOf(conn("c", listOf("direct"), up = 1_000L * (i + 1), down = 0))
+            h.libbox.connections.value = listOf(conn("c", listOf("DIRECT"), up = 1_000L * (i + 1), down = 0))
             advance(1_000)
         }
         assertEquals(probesBefore, h.prober.live.size)
@@ -679,20 +679,20 @@ class SelectorBrainTest {
         assertEquals(1, h.libbox.reloads.size)
         assertTrue("geoip-ru-blocked" !in h.libbox.reloads.last().json, "an unusable set is skipped")
 
-        val blocked = "geoip-ru-blocked" to LocalRuleSet("/sets/geoip-ru-blocked.srs", domainBased = false)
+        val blocked = "geoip-ru-blocked" to LocalRuleSet("/sets/geoip-ru-blocked.txt", domainBased = false)
         h.ruleSets.emit(mapOf(blocked))
         runCurrent()
         assertEquals(2, h.libbox.reloads.size)
-        assertTrue("/sets/geoip-ru-blocked.srs" in h.libbox.reloads.last().json)
+        assertTrue("/sets/geoip-ru-blocked.txt" in h.libbox.reloads.last().json)
 
         h.ruleSets.emit(mapOf(blocked))
         runCurrent()
         assertEquals(2, h.libbox.reloads.size, "the same set again is a content refresh in place")
-        h.ruleSets.emit(mapOf(blocked, "geosite-unused" to LocalRuleSet("/sets/geosite-unused.srs")))
+        h.ruleSets.emit(mapOf(blocked, "geosite-unused" to LocalRuleSet("/sets/geosite-unused.txt")))
         runCurrent()
         assertEquals(2, h.libbox.reloads.size, "no rule uses the new set")
 
-        h.ruleSets.emit(mapOf("geosite-unused" to LocalRuleSet("/sets/geosite-unused.srs")))
+        h.ruleSets.emit(mapOf("geosite-unused" to LocalRuleSet("/sets/geosite-unused.txt")))
         runCurrent()
         assertEquals(3, h.libbox.reloads.size)
         assertTrue("geoip-ru-blocked" !in h.libbox.reloads.last().json)
@@ -1077,14 +1077,14 @@ class SelectorBrainTest {
         h.connectOn(WIFI)
         advance(600_000)
         val config = h.libbox.reloads.last().json
-        for (node in listOf(t1, h1, s1, c1, w1)) assertTrue("\"tag\":\"${node.tag}\"" in config, "${node.displayName} not loaded")
+        for (node in listOf(t1, h1, s1, c1, w1)) assertTrue("\"name\":\"${node.tag}\"" in config, "${node.displayName} not loaded")
         h.journal.entries.clear()
 
         h.brain.onWake(25_000)
         runCurrent()
 
         assertEquals(0, h.libbox.resets, "a wake never resets the whole core")
-        assertEquals(setOf(t1.tag, c1.tag), h.libbox.outboundResets.toSet())
+        assertEquals(setOf(t1.tag, h1.tag, c1.tag), h.libbox.outboundResets.toSet())
         assertEquals("probeLive:${t1.tag}", h.journal.entries.last())
         h.assertOn(t1)
     }
@@ -1092,7 +1092,7 @@ class SelectorBrainTest {
     @Test
     fun `wake resets nodes riding QUIC on the transport too, as the node or a hop`() = runTest {
         val q1 = Nodes.vlessH3("q1")
-        val c1 = Nodes.ssViaVlessQuic("c1")
+        val c1 = Nodes.ssViaVlessH3("c1")
         val p1 = Nodes.vlessH2("p1")
         val h = Harness(this, listOf(q1, c1, p1))
         h.alive(q1, c1, p1)
@@ -1100,7 +1100,7 @@ class SelectorBrainTest {
         h.connectOn(WIFI)
         advance(600_000)
         val config = h.libbox.reloads.last().json
-        for (node in listOf(q1, c1, p1)) assertTrue("\"tag\":\"${node.tag}\"" in config, "${node.displayName} not loaded")
+        for (node in listOf(q1, c1, p1)) assertTrue("\"name\":\"${node.tag}\"" in config, "${node.displayName} not loaded")
 
         h.brain.onWake(25_000)
         runCurrent()

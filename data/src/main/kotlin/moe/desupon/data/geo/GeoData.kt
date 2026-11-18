@@ -64,7 +64,7 @@ data class GeoCategory(val code: String, val name: String, val count: Int)
 @Serializable
 internal data class ConvertedSet(val name: String, val count: Int, val skipped: Int)
 
-/** The core's .dat reader and `.srs` writer, JSON in and out as native/bridge/geodata.go defines; failures are thrown. */
+/** The core's .dat reader and Mihomo classical `.txt` writer, JSON in and out as native/bridge/geodata.go defines; failures are thrown. */
 interface GeoDataBridge {
     fun index(datPath: String, kind: String): String
 
@@ -98,7 +98,7 @@ class GeoDataFiles(val root: File) {
 
     companion object {
         const val DIR = "geodata"
-        const val SET_EXT = ".srs"
+        const val SET_EXT = ".txt"
 
         internal val JSON = Json { ignoreUnknownKeys = true }
     }

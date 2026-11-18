@@ -1,5 +1,7 @@
 package moe.desupon.config
 
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import moe.desupon.model.routing.SplitAction
 import moe.desupon.model.routing.SplitRule
 import moe.desupon.model.routing.SplitRuleKind
@@ -8,103 +10,74 @@ import java.net.URI
 import java.util.Locale
 
 internal class Routing(
-    val routeRules: List<RouteRuleDto>,
-    val dnsRules: List<DnsRuleDto>,
-    val ruleSets: List<RuleSetDto>,
+    val rules: List<String>,
+    val dnsPolicies: Map<String, JsonElement>,
+    val providers: Map<String, JsonObject>,
     val skipped: List<SkippedRule>,
 )
 
 internal object RoutingBuilder {
     private val RULE_SET_NAME = Regex("[A-Za-z0-9._-]+")
-    private val DOMAIN_TEXT = Regex("[^\\s,\"'/\\\\]+")
+    private val DOMAIN_TEXT = Regex("[^\\s,\"'/\\\\()]+")
     private val IPV4 = Regex("(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})")
     private val IPV6_CHARS = Regex("[0-9A-Fa-f:.]+")
     internal val PACKAGE_NAME = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
 
-    /** Fixed head of route.rules; user rules follow in [SplitRule.order]. */
-    fun headRules(selfPackage: String): List<RouteRuleDto> = listOf(
-        RouteRuleDto(action = "sniff"),
-        RouteRuleDto(protocol = "dns", action = "hijack-dns"),
-        RouteRuleDto(packageName = listOf(selfPackage), action = "route", outbound = ConfigGenerator.TAG_PROXY),
-    )
-
-    fun build(rules: List<SplitRule>, ruleSets: Map<String, LocalRuleSet>, selfPackage: String): Routing {
-        val routeRules = headRules(selfPackage).toMutableList()
-        val dnsRules = mutableListOf<DnsRuleDto>()
-        val usedSets = LinkedHashMap<String, RuleSetDto>()
+    fun build(rules: List<SplitRule>, ruleSets: Map<String, LocalRuleSet>, selfPackage: String, remote: String): Routing {
+        val routes = mutableListOf("PROCESS-NAME,$selfPackage,${ConfigGenerator.TAG_PROXY}")
+        val policies = LinkedHashMap<String, JsonElement>()
+        val providers = LinkedHashMap<String, JsonObject>()
         val skipped = mutableListOf<SkippedRule>()
-        for (rule in rules.filter { it.enabled }.sortedBy { it.order }) {
+        for ((index, rule) in rules.filter { it.enabled }.sortedBy { it.order }.withIndex()) {
             val value = rule.value.trim()
-            val match: Match = when (rule.kind) {
+            val target = when (rule.action) {
+                SplitAction.DIRECT -> ConfigGenerator.TAG_DIRECT
+                SplitAction.PROXY -> ConfigGenerator.TAG_PROXY
+                SplitAction.BLOCK -> ConfigGenerator.TAG_BLOCK
+            }
+            var dns = true
+            val match = when (rule.kind) {
                 SplitRuleKind.DOMAIN, SplitRuleKind.DOMAIN_SUFFIX, SplitRuleKind.DOMAIN_KEYWORD -> {
-                    val domain = value.lowercase(Locale.ROOT)
-                    if (!DOMAIN_TEXT.matches(domain)) {
-                        skipped += SkippedRule(rule, "invalid domain")
-                        continue
-                    }
-                    Match(rule.kind, domain, dns = true)
+                    val domain = value.lowercase(Locale.ROOT).removePrefix(".").takeIf { DOMAIN_TEXT.matches(it) }
+                    if (domain == null) { skipped += SkippedRule(rule, "invalid domain"); continue }
+                    "${rule.kind.name.replace('_', '-')},$domain"
                 }
                 SplitRuleKind.IP_CIDR -> {
                     val cidr = normalizeCidr(value)
-                    if (cidr == null) {
-                        skipped += SkippedRule(rule, "invalid CIDR")
-                        continue
-                    }
-                    Match(rule.kind, cidr, dns = false)
+                    if (cidr == null) { skipped += SkippedRule(rule, "invalid CIDR"); continue }
+                    dns = false
+                    "${if (':' in cidr) "IP-CIDR6" else "IP-CIDR"},$cidr"
                 }
                 SplitRuleKind.RULE_SET -> {
                     val set = ruleSets[value]
-                    if (!RULE_SET_NAME.matches(value) || set == null) {
-                        skipped += SkippedRule(rule, "rule-set unavailable")
-                        continue
+                    if (!RULE_SET_NAME.matches(value) || set == null || !set.path.endsWith(".txt")) {
+                        skipped += SkippedRule(rule, "Mihomo rule-set unavailable"); continue
                     }
-                    usedSets.getOrPut(value) {
-                        RuleSetDto(tag = value, format = if (set.path.endsWith(".json")) "source" else "binary", path = set.path)
-                    }
-                    Match(rule.kind, value, dns = set.domainBased)
+                    providers[value] = jsonObject("type" to "file", "behavior" to if (set.domainBased) "classical" else "ipcidr", "format" to "text", "path" to set.path)
+                    dns = set.domainBased
+                    "RULE-SET,$value"
                 }
             }
-            routeRules += match.routeRule(rule.action)
-            if (match.dns) dnsRules += match.dnsRule(rule.action)
-        }
-        return Routing(routeRules, dnsRules, usedSets.values.toList(), skipped)
-    }
-
-    private class Match(val kind: SplitRuleKind, val value: String, val dns: Boolean) {
-        private val one = listOf(value)
-
-        fun routeRule(action: SplitAction): RouteRuleDto {
-            val (verb, outbound) = when (action) {
-                SplitAction.DIRECT -> "route" to ConfigGenerator.TAG_DIRECT
-                SplitAction.PROXY -> "route" to ConfigGenerator.TAG_PROXY
-                SplitAction.BLOCK -> "reject" to null
+            routes += "$match,$target"
+            if (dns) {
+                // Use ordered matchers for every rule: a domain trie would reorder exact and suffix rules.
+                var name = "desupon-dns-$index"
+                while (name in ruleSets || name in providers) name += "-"
+                if (rule.kind == SplitRuleKind.RULE_SET) {
+                    name = value
+                } else {
+                    providers[name] = jsonObject("type" to "inline", "behavior" to "classical", "payload" to listOf(match))
+                }
+                val server = when (rule.action) {
+                    SplitAction.DIRECT -> "system"
+                    SplitAction.PROXY -> remote
+                    SplitAction.BLOCK -> "rcode://refused"
+                }
+                // Repeated references retain the first matching rule, just like the traffic rules.
+                policies.putIfAbsent("rule-set:$name", jsonValue(listOf(server)))
             }
-            return RouteRuleDto(
-                domain = one.takeIf { kind == SplitRuleKind.DOMAIN },
-                domainSuffix = one.takeIf { kind == SplitRuleKind.DOMAIN_SUFFIX },
-                domainKeyword = one.takeIf { kind == SplitRuleKind.DOMAIN_KEYWORD },
-                ipCidr = one.takeIf { kind == SplitRuleKind.IP_CIDR },
-                ruleSet = one.takeIf { kind == SplitRuleKind.RULE_SET },
-                action = verb,
-                outbound = outbound,
-            )
         }
-
-        fun dnsRule(action: SplitAction): DnsRuleDto {
-            val (verb, server) = when (action) {
-                SplitAction.DIRECT -> "route" to ConfigGenerator.DNS_LOCAL
-                SplitAction.PROXY -> "route" to ConfigGenerator.DNS_REMOTE
-                SplitAction.BLOCK -> "reject" to null
-            }
-            return DnsRuleDto(
-                domain = one.takeIf { kind == SplitRuleKind.DOMAIN },
-                domainSuffix = one.takeIf { kind == SplitRuleKind.DOMAIN_SUFFIX },
-                domainKeyword = one.takeIf { kind == SplitRuleKind.DOMAIN_KEYWORD },
-                ruleSet = one.takeIf { kind == SplitRuleKind.RULE_SET },
-                action = verb,
-                server = server,
-            )
-        }
+        return Routing(routes, policies, providers, skipped)
     }
 
     /** IP literal or prefix to canonical `addr/len`; never triggers a DNS lookup. */
@@ -129,45 +102,19 @@ internal object RoutingBuilder {
 }
 
 internal object RemoteDns {
-    private val SCHEMES = mapOf(
-        "https" to (443 to "/dns-query"),
-        "h3" to (443 to "/dns-query"),
-        "tls" to (853 to null),
-        "quic" to (853 to null),
-        "tcp" to (53 to null),
-        "udp" to (53 to null),
-    )
-
-    /** `remote` server reached through `proxy`; null when [spec] is not a supported DNS address. */
-    fun parse(spec: String): DnsServerDto? {
+    /** A Mihomo DNS endpoint explicitly dialled through the selected proxy. */
+    fun parse(spec: String): String? {
         val text = spec.trim()
         if (text.isEmpty()) return null
-        if ("://" !in text && text.count { it == ':' } > 1) return server("udp", text.removeSurrounding("[", "]"), null, null)
-        val uri = try {
-            URI(if ("://" in text) text else "udp://$text")
-        } catch (_: Exception) {
-            return null
-        }
+        val raw = if ("://" in text) text else if (text.count { it == ':' } > 1) "udp://[${text.removeSurrounding("[", "]")}]" else "udp://$text"
+        val uri = try { URI(raw) } catch (_: Exception) { return null }
         val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
-        val (defaultPort, defaultPath) = SCHEMES[scheme] ?: return null
-        val host = uri.host?.removeSurrounding("[", "]")?.takeIf { it.isNotEmpty() } ?: return null
-        if (uri.userInfo != null || uri.query != null || uri.fragment != null) return null
-        val port = uri.port.takeIf { it != -1 && it != defaultPort }
-        val path = if (defaultPath == null) {
-            if (!uri.path.isNullOrEmpty() && uri.path != "/") return null
-            null
-        } else {
-            uri.path?.takeIf { it.isNotEmpty() && it != defaultPath }
-        }
-        return server(scheme, host, port, path)
+        if (scheme !in setOf("https", "h3", "tls", "quic", "tcp", "udp")) return null
+        if (uri.host.isNullOrEmpty() || uri.userInfo != null || uri.query != null || uri.fragment != null || uri.port !in -1..65535 || uri.port == 0) return null
+        if (scheme !in setOf("https", "h3") && !uri.path.isNullOrEmpty() && uri.path != "/") return null
+        val host = uri.host
+        val port = if (uri.port < 0) "" else ":${uri.port}"
+        val path = if (scheme in setOf("https", "h3")) uri.path.takeUnless { it.isNullOrEmpty() } ?: "/dns-query" else ""
+        return "${if (scheme == "h3") "https" else scheme}://$host$port$path#${ConfigGenerator.TAG_PROXY}${if (scheme == "h3") "&h3=true" else ""}"
     }
-
-    private fun server(type: String, host: String, port: Int?, path: String?) = DnsServerDto(
-        type = type,
-        tag = ConfigGenerator.DNS_REMOTE,
-        server = host,
-        serverPort = port,
-        path = path,
-        detour = ConfigGenerator.TAG_PROXY,
-    )
 }

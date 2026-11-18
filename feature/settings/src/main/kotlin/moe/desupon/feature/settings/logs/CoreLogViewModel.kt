@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import moe.desupon.data.settings.LogVerbosity
 import moe.desupon.data.settings.SettingsRepository
 import moe.desupon.platform.log.CoreLogBuffer
@@ -22,10 +23,10 @@ data class CoreLogUiState(
     /** Lines kept before filtering. */
     val total: Int = 0,
     val show: LogShow = LogShow.ALL,
-    val verbosity: LogVerbosity = LogVerbosity.WARNINGS,
+    val verbosity: LogVerbosity = LogVerbosity.OFF,
 )
 
-class CoreLogViewModel(private val buffer: CoreLogBuffer, settings: SettingsRepository) : ViewModel() {
+class CoreLogViewModel(private val buffer: CoreLogBuffer, private val settings: SettingsRepository) : ViewModel() {
     private val query = MutableStateFlow("")
     private val show = MutableStateFlow(LogShow.ALL)
 
@@ -48,6 +49,10 @@ class CoreLogViewModel(private val buffer: CoreLogBuffer, settings: SettingsRepo
     }
 
     fun clear() = buffer.clear()
+
+    fun setVerbosity(value: LogVerbosity) {
+        viewModelScope.launch { settings.setLogVerbosity(value) }
+    }
 
     private companion object {
         const val REDRAW_MS = 150L

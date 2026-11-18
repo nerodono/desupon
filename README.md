@@ -65,19 +65,19 @@ The notification shows the country, ping, speed and session traffic. On the lock
 
 Desupon asks for the battery-optimization exemption it needs. On Honor and Huawei phones it points you to the autostart settings. With Android's **Always-on VPN** enabled, it starts by itself after a reboot.
 
-When the phone wakes up, Desupon restarts only the sessions the sleep may have killed (QUIC-based ones such as TUIC, or Hysteria2 sessions the server already forgot) instead of waiting for them to time out. If a Hysteria2 server stops answering while the phone is awake, new connections move to a fresh session within seconds, and the existing ones get a moment to recover first.
+When the phone wakes up, Desupon resets sessions that may have expired during sleep, including QUIC-based protocols such as TUIC and Hysteria2, then checks the active server again.
 
 ### 📥 Subscriptions and protocols
 
 - Add a subscription by link, from the clipboard, by scanning a QR code with the camera, from a photo of a QR code, or by sharing text to Desupon from another app. None of this needs Google services.
 - Subscription URL mirrors and automatic updates.
-- Protocols: VLESS (REALITY, XHTTP), VMess, Trojan, Shadowsocks, Hysteria2 (salamander and gecko obfuscation), TUIC, Juicity, AnyTLS, WireGuard / AmneziaWG, SOCKS / HTTP.
+- Protocols: VLESS (REALITY, XHTTP), VMess, Trojan, Shadowsocks, Hysteria2 (salamander and gecko obfuscation), TUIC, AnyTLS, WireGuard / AmneziaWG, SOCKS / HTTP.
 - Subscription formats: share-link lists (plain or base64), sing-box JSON, Xray JSON, Clash / mihomo YAML, SIP008, and WireGuard / AmneziaWG `.conf` files.
 
 ### 🔑 Configs
 
 - Single server configs live on their own **Configs** tab, separate from subscriptions. Add them by link, from the clipboard, by QR code from the camera or a photo, or by sharing text to Desupon.
-- Enter a config by hand with a per-protocol form covering every protocol subscriptions support (VLESS with REALITY / XHTTP, VMess, Trojan, Shadowsocks, Hysteria2, Hysteria v1, TUIC, Juicity, AnyTLS, WireGuard, AmneziaWG, SOCKS5, HTTP), or as a share link, sing-box JSON or a WireGuard / AmneziaWG `.conf` in a text editor with live checking.
+- Enter a config by hand with a per-protocol form covering every protocol subscriptions support (VLESS with REALITY / XHTTP, VMess, Trojan, Shadowsocks, Hysteria2, Hysteria v1, TUIC, AnyTLS, WireGuard, AmneziaWG, SOCKS5, HTTP), or as a share link, sing-box JSON or a WireGuard / AmneziaWG `.conf` in a text editor with live checking.
 - The form checks values the core would refuse or crash on before saving, such as AmneziaWG H1–H4 ranges that overlap or Jmin above Jmax.
 - Edit saved configs the same way. Fields the form doesn't show are kept as they are.
 
@@ -137,20 +137,21 @@ adb shell am broadcast -n moe.desupon.app/.ProfileExportReceiver -a moe.desupon.
 adb pull /sdcard/Android/data/moe.desupon.app/files/diagnostics
 ```
 
-Only CPU profiles are copied to `diagnostics`; the native reports retained in private app storage also contain network metadata. After capture, reinstall a normal release APK with the matching certificate to turn profiling off.
+Only CPU profiles are recorded and copied to `diagnostics`. After capture, reinstall a normal release APK with the matching certificate to turn profiling off.
 
 ## 🧩 Under the hood
 
-- Core: [sing-box-extended](https://github.com/shtorm-7/sing-box-extended), built with gomobile together with a small Go bridge (`native/bridge`).
-- Local patches on top of upstream live in `native/patches`, for example a fix for truncated large packets with gecko obfuscation in sing-quic.
+- Core: [Mihomo](https://github.com/MetaCubeX/mihomo), pinned to `v1.19.34` and built with gomobile through `native/bridge`. The bridge controls the engine in process, without an HTTP controller or local proxy ports.
+- Mihomo logging is off by default. The Logs tab and Settings offer Off, Error, Warning, Info and Debug; the saved choice takes effect immediately and survives VPN reloads. The bridge overrides the generated config’s `log-level` with this setting. Disabled logging skips message formatting and Android polling. Enabled logs are masked and bounded in memory (the viewer keeps the last 2,000 lines), with search, copy, share and clear; nothing is written to logcat or a log file.
+- Runtime configs use Mihomo proxies, selectors and local text rule providers. Stored profiles retain their existing import format and are converted when generating the runtime config. Juicity, VMess XHTTP, native VLESS QUIC transport, TLS fragmentation, SPKI pins and per-node custom trust certificates are marked unsupported; saved profiles are preserved. VLESS XHTTP (including HTTP/3), REALITY and AmneziaWG remain supported.
+- Local patches in `native/patches` index large domain lists, handle Android TUN descriptor cleanup, preserve Hysteria probe cancellation and keep literal IPv6 endpoints independent of live DNS settings. The separate FreeTurn backend retains its pipe-mode patch.
 - App: Kotlin, Jetpack Compose, Room, Koin.
 
 ## 🙏 Acknowledgements
 
-- [sing-box](https://github.com/SagerNet/sing-box), [sing-quic](https://github.com/SagerNet/sing-quic) and [gomobile](https://github.com/SagerNet/gomobile) by SagerNet
-- [sing-box-extended](https://github.com/shtorm-7/sing-box-extended)
-- [sing-juicity](https://github.com/exclavenetwork/sing-juicity)
-- Rule sets from [sing-geosite](https://github.com/SagerNet/sing-geosite) and [sing-geoip](https://github.com/SagerNet/sing-geoip); see `data/src/main/assets/ruleset/NOTICE`
+- [Mihomo](https://github.com/MetaCubeX/mihomo) by MetaCubeX
+- [gomobile](https://github.com/SagerNet/gomobile) by SagerNet
+- Rule sets converted from [sing-geosite](https://github.com/SagerNet/sing-geosite) and [sing-geoip](https://github.com/SagerNet/sing-geoip); see `data/src/main/assets/ruleset/NOTICE`
 - Default geoip / geosite databases from [runetfreedom/russia-v2ray-rules-dat](https://github.com/runetfreedom/russia-v2ray-rules-dat)
 - The default per-app bypass list is adapted from [turn-proxy-android](https://github.com/hackdiaz-dev/turn-proxy-android)
 - Parts of the Android platform code are derived from shadowsocks-android and SagerNet; see the file headers

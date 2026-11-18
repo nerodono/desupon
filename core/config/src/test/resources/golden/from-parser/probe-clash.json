@@ -1,172 +1,164 @@
 {
-  "log": {
-    "level": "error"
+  "mode": "rule",
+  "log-level": "silent",
+  "ipv6": true,
+  "port": 0,
+  "socks-port": 0,
+  "mixed-port": 0,
+  "redir-port": 0,
+  "tproxy-port": 0,
+  "allow-lan": false,
+  "find-process-mode": "always",
+  "profile": {
+    "store-selected": false,
+    "store-fake-ip": false
   },
   "dns": {
-    "servers": [
-      {
-        "type": "local",
-        "tag": "local"
-      }
-    ]
+    "enable": true,
+    "ipv6": true,
+    "enhanced-mode": "redir-host",
+    "use-hosts": false,
+    "use-system-hosts": false,
+    "default-nameserver": [
+      "system"
+    ],
+    "proxy-server-nameserver": [
+      "system"
+    ],
+    "direct-nameserver": [
+      "system"
+    ],
+    "nameserver": [
+      "system"
+    ],
+    "fake-ip-range": "198.19.250.1/30"
   },
-  "outbounds": [
+  "proxies": [
     {
-      "type": "shadowsocks",
-      "tag": "n-44306b4fe79c2ab6",
+      "name": "n-44306b4fe79c2ab6",
+      "type": "ss",
       "server": "us-ss.example.com",
-      "server_port": 8388,
-      "method": "aes-256-gcm",
+      "port": 8388,
+      "ip-version": "ipv4-prefer",
+      "udp": true,
+      "cipher": "aes-256-gcm",
       "password": "synthetic-clash-ss",
-      "plugin": "obfs-local",
-      "plugin_opts": "obfs=tls;obfs-host=www.example.org",
-      "domain_resolver": {
-        "server": "local",
-        "strategy": "prefer_ipv4"
+      "plugin": "obfs",
+      "plugin-opts": {
+        "mode": "tls",
+        "host": "www.example.org"
       }
     },
     {
+      "name": "n-45900761c07c1f1b",
       "type": "vmess",
-      "tag": "n-45900761c07c1f1b",
       "server": "vm2.example.com",
-      "server_port": 443,
-      "uuid": "00000000-0000-4000-8000-0000000000d1",
-      "security": "auto",
-      "tls": {
-        "enabled": true,
-        "server_name": "vm2.example.com"
-      },
-      "transport": {
-        "type": "ws",
+      "port": 443,
+      "ip-version": "ipv4-prefer",
+      "udp": true,
+      "tls": true,
+      "servername": "vm2.example.com",
+      "network": "ws",
+      "ws-opts": {
         "path": "/ray",
         "headers": {
           "Host": "vm2.example.com"
         },
-        "max_early_data": 2048,
-        "early_data_header_name": "Sec-WebSocket-Protocol"
+        "max-early-data": 2048,
+        "early-data-header-name": "Sec-WebSocket-Protocol"
       },
-      "domain_resolver": {
-        "server": "local",
-        "strategy": "prefer_ipv4"
-      }
+      "uuid": "00000000-0000-4000-8000-0000000000d1",
+      "cipher": "auto",
+      "alterId": 0
     },
     {
+      "name": "n-62b4e9645ce5d5e7",
       "type": "vless",
-      "tag": "n-62b4e9645ce5d5e7",
       "server": "rl.example.com",
-      "server_port": 443,
+      "port": 443,
+      "ip-version": "ipv4-prefer",
+      "udp": true,
+      "tls": true,
+      "servername": "www.example.org",
+      "client-fingerprint": "chrome",
+      "reality-opts": {
+        "public-key": "c3ludGhldGljLWNsYXNoLXJlYWxpdHktMDAwMDAwMDE",
+        "short-id": "0a1b",
+        "support-x25519mlkem768": true
+      },
       "uuid": "00000000-0000-4000-8000-0000000000d2",
-      "flow": "xtls-rprx-vision",
-      "tls": {
-        "enabled": true,
-        "server_name": "www.example.org",
-        "utls": {
-          "enabled": true,
-          "fingerprint": "chrome"
-        },
-        "reality": {
-          "enabled": true,
-          "public_key": "c3ludGhldGljLWNsYXNoLXJlYWxpdHktMDAwMDAwMDE",
-          "short_id": "0a1b",
-          "support_x25519mlkem768": true
-        }
-      },
-      "domain_resolver": {
-        "server": "local",
-        "strategy": "prefer_ipv4"
-      }
+      "flow": "xtls-rprx-vision"
     },
     {
+      "name": "n-213d7e1b939d22e2",
       "type": "trojan",
-      "tag": "n-213d7e1b939d22e2",
       "server": "tj2.example.com",
-      "server_port": 443,
-      "password": "synthetic-trojan-2",
-      "tls": {
-        "enabled": true,
-        "server_name": "tj2.example.com"
+      "port": 443,
+      "ip-version": "ipv4-prefer",
+      "udp": true,
+      "sni": "tj2.example.com",
+      "network": "grpc",
+      "grpc-opts": {
+        "grpc-service-name": "svc"
       },
-      "transport": {
-        "type": "grpc",
-        "service_name": "svc"
-      },
-      "domain_resolver": {
-        "server": "local",
-        "strategy": "prefer_ipv4"
-      }
+      "password": "synthetic-trojan-2"
     },
     {
+      "name": "n-05842c13382e0404",
       "type": "hysteria2",
-      "tag": "n-05842c13382e0404",
       "server": "hy.example.com",
-      "server_port": 443,
-      "server_ports": [
-        "20000:30000",
-        "40000:40000"
+      "port": 443,
+      "ip-version": "ipv4-prefer",
+      "sni": "hy.example.com",
+      "alpn": [
+        "h3"
       ],
+      "up": "50 Mbps",
+      "down": "200 Mbps",
+      "ports": "20000-30000,40000-40000",
       "password": "synthetic-hy2",
-      "up_mbps": 50,
-      "down_mbps": 200,
-      "obfs": {
-        "type": "salamander",
-        "password": "synthetic-obfs"
-      },
-      "tls": {
-        "enabled": true,
-        "server_name": "hy.example.com",
-        "alpn": [
-          "h3"
-        ]
-      },
-      "domain_resolver": {
-        "server": "local",
-        "strategy": "prefer_ipv4"
-      }
+      "obfs": "salamander",
+      "obfs-password": "synthetic-obfs"
     },
     {
+      "name": "n-8cc21b0479507c59",
       "type": "tuic",
-      "tag": "n-8cc21b0479507c59",
       "server": "tc.example.com",
-      "server_port": 8443,
+      "port": 8443,
+      "ip-version": "ipv4-prefer",
+      "sni": "tc.example.com",
+      "alpn": [
+        "h3"
+      ],
       "uuid": "00000000-0000-4000-8000-0000000000d3",
       "password": "synthetic-tuic",
-      "congestion_control": "bbr",
-      "udp_relay_mode": "native",
-      "tls": {
-        "enabled": true,
-        "server_name": "tc.example.com",
-        "alpn": [
-          "h3"
-        ]
-      },
-      "domain_resolver": {
-        "server": "local",
-        "strategy": "prefer_ipv4"
-      }
-    }
-  ],
-  "endpoints": [
+      "congestion-controller": "bbr",
+      "udp-relay-mode": "native"
+    },
     {
+      "name": "n-c22f73dce58af66e",
       "type": "wireguard",
-      "tag": "n-c22f73dce58af66e",
+      "ip-version": "ipv4-prefer",
+      "udp": true,
+      "private-key": "c3ludGhldGljLWNsYXNoLXdnLXByaXZhdGUta2V5MDE=",
       "mtu": 1408,
-      "address": [
-        "10.10.0.2/32",
-        "fd00::2/128"
-      ],
-      "private_key": "c3ludGhldGljLWNsYXNoLXdnLXByaXZhdGUta2V5MDE=",
+      "ip": "10.10.0.2",
+      "ipv6": "fd00::2",
       "peers": [
         {
-          "address": "198.51.100.40",
+          "server": "198.51.100.40",
           "port": 51820,
-          "public_key": "c3ludGhldGljLWNsYXNoLXdnLXB1YmxpYy1rZXkwMDE=",
-          "allowed_ips": [
+          "public-key": "c3ludGhldGljLWNsYXNoLXdnLXB1YmxpYy1rZXkwMDE=",
+          "allowed-ips": [
             "0.0.0.0/0",
             "::/0"
           ]
         }
       ],
-      "amnezia": {
+      "ip-stack": {
+        "mode": "gvisor"
+      },
+      "amnezia-wg-option": {
         "jc": 4,
         "jmin": 40,
         "jmax": 70,
@@ -175,19 +167,9 @@
         "h1": "11111",
         "h2": "22222",
         "h3": "33333",
-        "h4": "44444"
-      },
-      "domain_resolver": {
-        "server": "local",
-        "strategy": "prefer_ipv4"
+        "h4": "44444",
+        "version": 2
       }
     }
-  ],
-  "route": {
-    "auto_detect_interface": true,
-    "default_domain_resolver": {
-      "server": "local",
-      "strategy": "prefer_ipv4"
-    }
-  }
+  ]
 }

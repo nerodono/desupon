@@ -93,7 +93,7 @@ class SettingsViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), GeoUiState())
 
     val logVerbosity: StateFlow<LogVerbosity> =
-        settings.logVerbosity.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), LogVerbosity.WARNINGS)
+        settings.logVerbosity.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), LogVerbosity.OFF)
 
     val config: StateFlow<ConfigState> = lastConfig.maskedConfig()
         .map { json -> json?.takeIf { it.isNotBlank() }?.let(ConfigState::Ready) ?: ConfigState.None }

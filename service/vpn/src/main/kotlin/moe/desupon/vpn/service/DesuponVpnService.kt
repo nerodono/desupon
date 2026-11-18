@@ -56,7 +56,6 @@ import moe.desupon.data.settings.SettingsRepository
 import moe.desupon.model.node.Node
 import moe.desupon.platform.iface.VpnHost
 import moe.desupon.platform.libbox.CoreRuntime
-import moe.desupon.platform.log.CoreLogLevel
 import moe.desupon.platform.net.NetworkObserver
 import moe.desupon.vpn.R
 import moe.desupon.vpn.lifecycle.AutoRetry
@@ -113,9 +112,6 @@ class DesuponVpnService : VpnService(), VpnHost, KoinComponent {
 
     /** How long the device slept, on each wake from a sleep long enough for tunnel state to die; see [WakeDetector]. */
     private val wakes = MutableSharedFlow<Long>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
-
-    /** Pause and wake reach the core in the order the system reported them. */
-    private val powerCalls = Dispatchers.IO.limitedParallelism(1)
 
     override val sessionLabel: String get() = getString(R.string.svc_session_label)
 
@@ -213,7 +209,7 @@ class DesuponVpnService : VpnService(), VpnHost, KoinComponent {
                         .distinctUntilChanged()
                         .collect(b::onEvent)
                 }
-                forwardRecovery(wakes, observer, { runtime.log(CoreLogLevel.NOTICE, it) }, b)
+                forwardRecovery(wakes, observer, {}, b)
                 registerReceivers(b)
                 b.connect()
                 awaitCancellation()
@@ -379,10 +375,6 @@ class DesuponVpnService : VpnService(), VpnHost, KoinComponent {
         b.onScreenChanged(power.isInteractive)
         register(IntentFilter().apply { addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_SCREEN_OFF) }) { intent ->
             b.onScreenChanged(intent.action == Intent.ACTION_SCREEN_ON)
-        }
-        register(IntentFilter(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)) {
-            val idle = power.isDeviceIdleMode
-            scope.launch(powerCalls) { runCatching { if (idle) runtime.pause() else runtime.wake() } }
         }
         register(IntentFilter(Intent.ACTION_PACKAGE_ADDED).apply { addDataScheme("package") }) { intent ->
             val added = addedPackage(intent) ?: return@register

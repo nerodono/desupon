@@ -5,6 +5,8 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -14,19 +16,11 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
-	box "github.com/sagernet/sing-box"
-	"github.com/sagernet/sing-box/adapter"
-	C "github.com/sagernet/sing-box/constant"
-	"github.com/sagernet/sing-box/experimental/libbox"
-	"github.com/sagernet/sing-box/include"
-	"github.com/sagernet/sing-box/option"
-	E "github.com/sagernet/sing/common/exceptions"
-	sjson "github.com/sagernet/sing/common/json"
-	M "github.com/sagernet/sing/common/metadata"
-	N "github.com/sagernet/sing/common/network"
-	"github.com/sagernet/sing/service"
+	"github.com/metacubex/mihomo/component/proxydialer"
+	C "github.com/metacubex/mihomo/constant"
 )
 
 const (
@@ -42,7 +36,7 @@ const (
 	maxThroughputBytes      = 1 << 20
 )
 
-// ProbeRequest: NodesJSON is a TUN-less sing-box config; DNSCSV and Interface* describe the underlying network.
+// ProbeRequest: NodesJSON is a TUN-less Mihomo config; DNSCSV and Interface* describe the underlying network.
 // IPv4Only skips AAAA lookups: the network has no IPv6 or the user turned it off.
 // TimeoutsJSON optionally maps a tag to its own timeout in milliseconds, overriding TimeoutMs.
 type ProbeRequest struct {
@@ -94,103 +88,153 @@ type ThroughputResult struct {
 	Error  string
 }
 
-// probeStartedHook lets the listener guard test sample sockets while the probe box is up.
 var probeStartedHook func()
 
-var skippedProbeTypes = map[string]bool{
-	C.TypeDirect:   true,
-	C.TypeBlock:    true,
-	C.TypeDNS:      true,
-	C.TypeSelector: true,
-	C.TypeURLTest:  true,
-}
-
-// Probe starts every node of req.NodesJSON in a private box and returns a JSON array of per-tag results; success means exactly HTTP 204.
 func Probe(req *ProbeRequest, protector Protector) (string, error) {
-	return onGoroutineErr(func() (string, error) {
-		out, err := probePool(req, protector)
-		return out, maskErr(err)
-	})
+	return onGoroutineErr(func() (string, error) { return probePool(req, protector) })
 }
-
 func probePool(req *ProbeRequest, protector Protector) (string, error) {
 	if req == nil || req.URL == "" {
-		return "", E.New("probe: url is required")
+		return "", errors.New("probe: URL is required")
 	}
-	if C.IsAndroid && protector == nil {
-		return "", E.New("probe: protector is required on Android")
-	}
-	config, err := probeConfig(req.NodesJSON, req.DNSCSV, req.IPv4Only)
-	if err != nil {
+	var raw map[string]any
+	if err := json.Unmarshal([]byte(req.NodesJSON), &raw); err != nil {
 		return "", err
 	}
-	timeouts := map[string]int32{}
-	if req.TimeoutsJSON != "" {
-		if err := json.Unmarshal([]byte(req.TimeoutsJSON), &timeouts); err != nil {
-			return "", E.Cause(err, "probe: parse timeouts")
+	if raw == nil {
+		return "", errors.New("probe: configuration must be an object")
+	}
+	// Probes only instantiate proxy adapters: no config.Parse/Apply or shared DNS.
+	for _, key := range []string{"tun", "listeners", "external-controller", "proxy-providers", "rule-providers", "inbounds", "services"} {
+		if _, ok := raw[key]; ok {
+			return "", fmt.Errorf("probe: config must not contain %s", key)
 		}
 	}
-	ctx, cancel := context.WithCancel(include.Context(context.Background()))
-	defer cancel()
-	ctx = service.ContextWith[adapter.PlatformInterface](ctx, newProbePlatform(protector, req.InterfaceName, req.InterfaceIndex))
-	options, err := sjson.UnmarshalExtendedContext[option.Options](ctx, config)
-	if err != nil {
-		return "", E.Cause(err, "probe: decode config")
+	dns, ok := firstDNSServer(req.DNSCSV)
+	if !ok {
+		return "", errors.New("probe: no underlying DNS server")
 	}
-	instance, err := box.New(box.Options{Context: ctx, Options: options})
-	if err != nil {
-		return "", E.Cause(err, "probe: create box")
+	direct := newProbeDialer(protector, dns, req.IPv4Only)
+	defs := map[string]map[string]any{}
+	order := []string{}
+	for _, m := range objects(raw["proxies"]) {
+		name, _ := m["name"].(string)
+		if name == "" {
+			return "", errors.New("probe: proxy without name")
+		}
+		if _, exists := defs[name]; exists {
+			return "", errors.New("probe: duplicate proxy name")
+		}
+		defs[name] = m
+		order = append(order, name)
 	}
-	defer instance.Close()
-	if err := instance.Start(); err != nil {
-		return "", E.Cause(err, "probe: start box")
+
+	tags := map[string]bool{}
+	for name := range defs {
+		tags[name] = true
+	}
+	candidates := []string{}
+	for _, name := range order {
+		visited := map[string]bool{}
+		for hop := name; hop != ""; {
+			if visited[hop] {
+				return "", errors.New("probe: cyclic dialer chain")
+			}
+			visited[hop] = true
+			m, ok := defs[hop]
+			if !ok {
+				return "", fmt.Errorf("probe: unknown dialer %s", hop)
+			}
+			if err := validateProxy(m); err != nil {
+				return "", err
+			}
+			hop, _ = m["dialer-proxy"].(string)
+		}
+		if !isChainHop(name, tags) {
+			candidates = append(candidates, name)
+		}
 	}
 	if probeStartedHook != nil {
 		probeStartedHook()
 	}
-
-	var dialers []adapter.Outbound
-	for _, ob := range instance.Outbound().Outbounds() {
-		if !skippedProbeTypes[ob.Type()] {
-			dialers = append(dialers, ob)
+	timeouts := map[string]int32{}
+	if req.TimeoutsJSON != "" {
+		if err := json.Unmarshal([]byte(req.TimeoutsJSON), &timeouts); err != nil {
+			return "", err
 		}
 	}
-	for _, ep := range instance.Endpoint().Endpoints() {
-		dialers = append(dialers, ep)
-	}
-	dialers = withoutChainHops(dialers)
-
-	fallback := positive(req.TimeoutMs, defaultProbeTimeoutMs)
 	sem := make(chan struct{}, positive(req.Concurrency, defaultProbeConcurrency))
-	results := make([]probeNodeResult, len(dialers))
+	results := make([]probeNodeResult, len(candidates))
 	var wg sync.WaitGroup
-	for i, d := range dialers {
+
+	for i, name := range candidates {
 		wg.Go(func() {
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			timeout := time.Duration(positive(timeouts[d.Tag()], fallback)) * time.Millisecond
-			r := probeHTTP(ctx, d, req.URL, timeout)
-			r.Tag = d.Tag()
+			timeout := time.Duration(positive(timeouts[name], positive(req.TimeoutMs, defaultProbeTimeoutMs))) * time.Millisecond
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			defer cancel()
+			start := time.Now()
+			p, closeProxies, err := buildProbeGraph(ctx, defs, name, direct)
+			defer closeProxies()
+			if err != nil {
+				results[i] = probeNodeResult{Tag: name, Stage: StageTransport, Error: maskSecrets(err.Error())}
+				return
+			}
+			setupMs := time.Since(start).Milliseconds()
+			r := probeHTTP(ctx, proxydialer.New(p, false), req.URL, timeout)
+			r.Tag = name
+			r.ConnectMs += setupMs
+			r.FirstMs += setupMs
+			if !r.Warm {
+				r.RttMs += setupMs
+			}
 			results[i] = r
 		})
 	}
 	wg.Wait()
-	out, err := json.Marshal(results)
-	return string(out), err
+	b, err := json.Marshal(results)
+	return string(b), err
+}
+func objects(v any) []map[string]any {
+	var out []map[string]any
+	list, _ := v.([]any)
+	for _, item := range list {
+		if m, ok := item.(map[string]any); ok {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+func firstDNSServer(csv string) (string, bool) {
+	var fallback string
+	for _, s := range strings.Split(csv, ",") {
+		ip, err := netip.ParseAddr(strings.TrimSpace(s))
+		if err != nil {
+			continue
+		}
+		if ip.Is4() {
+			return ip.String(), true
+		}
+		if fallback == "" {
+			fallback = ip.String()
+		}
+	}
+	return fallback, fallback != ""
 }
 
 // maxChainHops matches the hop limit of the config generator, which tags hop i of node T as "T-i".
 const maxChainHops = 3
 
 // withoutChainHops drops the helper outbounds a chained node dials through; they are probed only as part of their node.
-func withoutChainHops(dialers []adapter.Outbound) []adapter.Outbound {
+func withoutChainHops(dialers []C.Proxy) []C.Proxy {
 	tags := make(map[string]bool, len(dialers))
 	for _, d := range dialers {
-		tags[d.Tag()] = true
+		tags[d.Name()] = true
 	}
 	out := dialers[:0:0]
 	for _, d := range dialers {
-		if !isChainHop(d.Tag(), tags) {
+		if !isChainHop(d.Name(), tags) {
 			out = append(out, d)
 		}
 	}
@@ -206,144 +250,64 @@ func isChainHop(tag string, tags map[string]bool) bool {
 	return n >= 1 && n <= maxChainHops && tags[tag[:i]]
 }
 
-// typeFreeTurn is the process-singleton outbound type; a probe box must never start one.
-const typeFreeTurn = "freeturn"
-
-// probeConfig rejects anything that listens, writes files or touches process-wide state, and pins DNS to the underlying network.
-// ipv4Only drops AAAA lookups: the network has no IPv6 or the user turned it off.
-func probeConfig(nodesJSON, dnsCSV string, ipv4Only bool) ([]byte, error) {
-	var config map[string]any
-	if err := json.Unmarshal([]byte(nodesJSON), &config); err != nil {
-		return nil, E.Cause(err, "probe: parse config")
-	}
-	for _, key := range []string{"inbounds", "experimental", "services"} {
-		if _, ok := config[key]; ok {
-			return nil, E.New("probe: config must not contain ", key)
-		}
-	}
-	if logOptions, _ := config["log"].(map[string]any); logOptions != nil {
-		if _, ok := logOptions["output"]; ok {
-			return nil, E.New("probe: config must not contain log.output")
-		}
-	}
-	// An endpoint detouring to such an outbound fails too: its detour tag cannot resolve once the outbound is refused.
-	for _, section := range []string{"outbounds", "endpoints"} {
-		for _, item := range objects(config[section]) {
-			if item["type"] == typeFreeTurn {
-				return nil, E.New("probe: config must not contain a ", typeFreeTurn, " ", section[:len(section)-1])
-			}
-		}
-	}
-	route, _ := config["route"].(map[string]any)
-	if route == nil {
-		route = map[string]any{}
-	}
-	route["auto_detect_interface"] = true
-	config["route"] = route
-	// Without it the local resolver follows the default network, which is the tunnel once it is up.
-	server, ok := firstDNSServer(dnsCSV)
-	if !ok {
-		return nil, E.New("probe: no DNS server of the underlying network")
-	}
-	dns := map[string]any{
-		"servers": []any{map[string]any{"type": "udp", "tag": "local", "server": server, "server_port": 53}},
-		"final":   "local",
-	}
-	route["default_domain_resolver"] = "local"
-	if ipv4Only {
-		dns["strategy"] = strategyIPv4Only
-		route["default_domain_resolver"] = map[string]any{"server": "local", "strategy": strategyIPv4Only}
-		for _, section := range []string{"outbounds", "endpoints"} {
-			for _, item := range objects(config[section]) {
-				if resolver, ok := item["domain_resolver"].(map[string]any); ok {
-					resolver["strategy"] = strategyIPv4Only
-				}
-			}
-		}
-	}
-	config["dns"] = dns
-	return json.Marshal(config)
+// A private dialer keeps probe DNS, socket protection and IPv4 policy independent
+// of Mihomo's process-wide live resolver and proxy registry.
+type probeDialer struct {
+	d          net.Dialer
+	protector  Protector
+	ipv4Only   bool
+	dnsAddress string
 }
 
-const strategyIPv4Only = "ipv4_only"
-
-func objects(v any) []map[string]any {
-	items, _ := v.([]any)
-	var out []map[string]any
-	for _, item := range items {
-		if m, ok := item.(map[string]any); ok {
-			out = append(out, m)
+func newProbeDialer(p Protector, dns string, ipv4 bool) *probeDialer {
+	control := func(_, _ string, c syscall.RawConn) error { return protectSocket(p, c) }
+	r := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+		d := net.Dialer{Control: control}
+		address = dns
+		if _, _, err := net.SplitHostPort(address); err != nil {
+			address = net.JoinHostPort(dns, "53")
 		}
-	}
-	return out
+		return d.DialContext(ctx, network, address)
+	}}
+	return &probeDialer{d: net.Dialer{Control: control, Resolver: r}, protector: p, ipv4Only: ipv4, dnsAddress: dns}
 }
-
-func firstDNSServer(csv string) (string, bool) {
-	var fallback string
-	for _, s := range strings.Split(csv, ",") {
-		addr, err := netip.ParseAddr(strings.TrimSpace(s))
-		if err != nil {
-			continue
-		}
-		if addr.Is4() {
-			return addr.String(), true
-		}
-		if fallback == "" {
-			fallback = addr.String()
-		}
+func (d *probeDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	if d.ipv4Only && (network == "tcp" || network == "udp") {
+		network += "4"
 	}
-	return fallback, fallback != ""
+	return d.d.DialContext(ctx, network, address)
 }
-
-// ProbeOutbound probes one outbound of the running service; the error is set only when nothing could run.
-func ProbeOutbound(server *libbox.CommandServer, tag, url string, timeoutMs int32) (*ProbeResult, error) {
+func (d *probeDialer) ListenPacket(ctx context.Context, network, address string, remote netip.AddrPort) (net.PacketConn, error) {
+	lc := net.ListenConfig{Control: func(_, _ string, c syscall.RawConn) error { return protectSocket(d.protector, c) }}
+	if d.ipv4Only && network == "udp" {
+		network = "udp4"
+	}
+	return lc.ListenPacket(ctx, network, address)
+}
+func ProbeOutbound(e *Engine, tag, url string, timeoutMs int32) (*ProbeResult, error) {
 	return onGoroutineErr(func() (*ProbeResult, error) {
-		r, err := probeLive(server, tag, url, timeoutMs)
-		return r, maskErr(err)
-	})
-}
-
-func probeLive(server *libbox.CommandServer, tag, url string, timeoutMs int32) (*ProbeResult, error) {
-	b, err := runningBox(server)
-	if err != nil {
-		return nil, err
-	}
-	outbound, ok := b.Outbound().Outbound(tag)
-	if !ok {
-		return nil, E.New("probe: outbound not found: ", tag)
-	}
-	timeout := time.Duration(positive(timeoutMs, defaultProbeTimeoutMs)) * time.Millisecond
-	return probeHTTP(context.Background(), outbound, url, timeout).result(), nil
-}
-
-func (r probeNodeResult) result() *ProbeResult {
-	return &ProbeResult{
-		OK: r.OK, Stage: r.Stage, Error: r.Error, Code: int32(r.Code), BodyLen: int32(r.BodyLen),
-		RttMs: int32(r.RttMs), ConnectMs: int32(r.ConnectMs), FirstMs: int32(r.FirstMs), Warm: r.Warm,
-	}
-}
-
-// ThroughputOutbound downloads up to maxBytes of url through one outbound of the running service; the error is set only when nothing could run.
-func ThroughputOutbound(server *libbox.CommandServer, tag, url string, maxBytes, timeoutMs int32) (*ThroughputResult, error) {
-	return onGoroutineErr(func() (*ThroughputResult, error) {
-		b, err := runningBox(server)
+		ctx, p, err := liveProxy(e, tag)
 		if err != nil {
-			return nil, maskErr(err)
+			return nil, err
 		}
-		outbound, ok := b.Outbound().Outbound(tag)
-		if !ok {
-			return nil, E.New("throughput: outbound not found: ", tag)
-		}
-		limit := int64(positive(maxBytes, maxProbeBody))
-		if limit > maxThroughputBytes {
-			limit = maxThroughputBytes
-		}
-		timeout := time.Duration(positive(timeoutMs, defaultProbeTimeoutMs)) * time.Millisecond
-		return throughputHTTP(context.Background(), outbound, url, limit, timeout), nil
+		r := probeHTTP(ctx, proxydialer.New(p, false), url, time.Duration(positive(timeoutMs, defaultProbeTimeoutMs))*time.Millisecond)
+		return r.result(), nil
 	})
 }
-
-func throughputHTTP(parent context.Context, dialer N.Dialer, url string, limit int64, timeout time.Duration) *ThroughputResult {
+func (r probeNodeResult) result() *ProbeResult {
+	return &ProbeResult{OK: r.OK, Stage: r.Stage, Error: r.Error, Code: int32(r.Code), BodyLen: int32(r.BodyLen), RttMs: int32(r.RttMs), ConnectMs: int32(r.ConnectMs), FirstMs: int32(r.FirstMs), Warm: r.Warm}
+}
+func ThroughputOutbound(e *Engine, tag, url string, maxBytes, timeoutMs int32) (*ThroughputResult, error) {
+	return onGoroutineErr(func() (*ThroughputResult, error) {
+		ctx, p, err := liveProxy(e, tag)
+		if err != nil {
+			return nil, err
+		}
+		limit := min(int64(positive(maxBytes, maxProbeBody)), int64(maxThroughputBytes))
+		return throughputHTTP(ctx, proxydialer.New(p, false), url, limit, time.Duration(positive(timeoutMs, defaultProbeTimeoutMs))*time.Millisecond), nil
+	})
+}
+func throughputHTTP(parent context.Context, dialer C.Dialer, url string, limit int64, timeout time.Duration) *ThroughputResult {
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	transport := newProbeTransport(dialer, nil)
@@ -369,10 +333,10 @@ func throughputHTTP(parent context.Context, dialer N.Dialer, url string, limit i
 	return r
 }
 
-func newProbeTransport(dialer N.Dialer, dialed *atomic.Bool) *http.Transport {
+func newProbeTransport(dialer C.Dialer, dialed *atomic.Bool) *http.Transport {
 	return &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			conn, err := dialer.DialContext(ctx, network, M.ParseSocksaddr(addr))
+			conn, err := dialer.DialContext(ctx, network, addr)
 			if err == nil && dialed != nil {
 				dialed.Store(true)
 			}
@@ -391,7 +355,7 @@ var probeRootPool *x509.CertPool
 // A failed second request still passes, with the first request's time and Warm unset.
 // HTTP keepalive supplies the warm request; a KeepSession context would leave an unselected proxy's
 // idle transport alive after the probe closes, including its periodic QUIC keepalives.
-func probeHTTP(parent context.Context, dialer N.Dialer, url string, timeout time.Duration) probeNodeResult {
+func probeHTTP(parent context.Context, dialer C.Dialer, url string, timeout time.Duration) probeNodeResult {
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	var dialed, tlsDone atomic.Bool
@@ -459,4 +423,20 @@ func positive(v int32, fallback int) int {
 		return int(v)
 	}
 	return fallback
+}
+
+func liveProxy(e *Engine, tag string) (context.Context, C.Proxy, error) {
+	coreMu.Lock()
+	defer coreMu.Unlock()
+	if e == nil {
+		return nil, nil, errors.New("engine required")
+	}
+	if err := e.running(); err != nil {
+		return nil, nil, err
+	}
+	p, ok := e.cfg.Proxies[tag]
+	if !ok {
+		return nil, nil, errors.New("proxy not found")
+	}
+	return e.context, p, nil
 }

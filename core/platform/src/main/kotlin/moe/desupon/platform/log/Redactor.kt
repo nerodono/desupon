@@ -6,7 +6,7 @@ object Redactor {
 
     private val joinLink = Regex("""(?i)(/call/join/)[^\s?#&"'/]+""")
     private val secretKey = Regex(
-        """(?i)\b(private_key|preshared_key|public_key|password|passwd|pass|psk|pbk|sid|short_?id|token|access_token|secret|key|uuid|auth|client_?id|cid|link|links|join|obfs[-_]?password|header_protection_key)(["']?\s*[=:]\s*["']?)[^\s&"',;}\]]+""",
+        """(?i)\b(private[-_]key|pre[-_]?shared[-_]key|public[-_]key|password|passwd|pass|psk|pbk|sid|short[-_]?id|token|access[-_]token|secret|key|uuid|auth(?:[-_]str)?|client[-_]?id|cid|link|links|join|obfs[-_]?password|header[-_]protection[-_]key)(["']?\s*[=:]\s*["']?)[^\s&"',;}\]]+""",
     )
     private val userInfo = Regex("""//[^/@\s]+@""")
     private val opaque = listOf(

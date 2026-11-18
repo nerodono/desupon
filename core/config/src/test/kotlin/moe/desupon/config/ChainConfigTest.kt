@@ -41,21 +41,21 @@ class ChainConfigTest {
     )
 
     @Test
-    fun `sleep-fragile nodes keep a QUIC session, on the node or a hop, except hysteria2`() {
+    fun `sleep-fragile nodes keep a QUIC session, on the node or a hop, including hysteria2`() {
         val vlessQuic = Fixtures.node(
             Protocol.VLESS, "vq.example.com", 443,
             """{"type":"vless","server":"vq.example.com","server_port":443,"uuid":"${Fixtures.UUID}",
                "tls":{"enabled":true,"server_name":"vq.example.com","alpn":["h3"]},"transport":{"type":"quic"}}""",
         )
-        for (node in listOf(Fixtures.tuic, Fixtures.juicity, Fixtures.hysteria, Fixtures.vlessXhttpH3, vlessQuic)) {
+        for (node in listOf(Fixtures.tuic, Fixtures.juicity, Fixtures.hysteria, Fixtures.hysteria2, Fixtures.vlessXhttpH3, vlessQuic)) {
             assertTrue(ConfigGenerator.sleepFragile(node), node.displayName)
         }
-        for (node in listOf(Fixtures.hysteria2, Fixtures.vlessXhttp, Fixtures.vlessReality, Fixtures.trojanGrpc, Fixtures.shadowsocks, Fixtures.anytls)) {
+        for (node in listOf(Fixtures.vlessXhttp, Fixtures.vlessReality, Fixtures.trojanGrpc, Fixtures.shadowsocks, Fixtures.anytls)) {
             assertFalse(ConfigGenerator.sleepFragile(node), node.displayName)
         }
         assertTrue(ConfigGenerator.sleepFragile(chained(Fixtures.shadowsocks, Fixtures.vlessXhttpH3)))
         assertTrue(ConfigGenerator.sleepFragile(chained(Fixtures.vlessReality, vlessQuic, Fixtures.shadowsocks)))
-        assertFalse(ConfigGenerator.sleepFragile(chained(Fixtures.shadowsocks, Fixtures.hysteria2)))
+        assertTrue(ConfigGenerator.sleepFragile(chained(Fixtures.shadowsocks, Fixtures.hysteria2)))
         assertFalse(ConfigGenerator.sleepFragile(Fixtures.tuic.copy(outboundJson = Secret("{"))))
     }
 
@@ -84,23 +84,23 @@ class ChainConfigTest {
         val hop1 = "${node.id.tag}-1"
         val hop2 = "${node.id.tag}-2"
         val head = root.byTag(node.id.tag)
-        assertEquals(hop1, head.str("detour"))
+        assertEquals(hop1, head.str("dialer-proxy"))
         assertNull(head["domain_resolver"])
         assertNull(head[Node.CHAIN_KEY])
-        assertEquals("chrome", head["tls"]!!.jsonObject["utls"]!!.jsonObject.str("fingerprint"))
+        assertEquals("chrome", head.str("client-fingerprint"))
         root.byTag(hop1).let {
             assertEquals("trojan", it.str("type"))
-            assertEquals(hop2, it.str("detour"))
+            assertEquals(hop2, it.str("dialer-proxy"))
             assertNull(it["domain_resolver"])
         }
         root.byTag(hop2).let {
-            assertEquals("shadowsocks", it.str("type"))
-            assertNull(it["detour"])
-            assertEquals("local", it["domain_resolver"]!!.jsonObject.str("server"))
+            assertEquals("ss", it.str("type"))
+            assertNull(it["dialer-proxy"])
+            assertEquals("ipv4-prefer", it.str("ip-version"))
         }
-        assertEquals(1, root.objects("outbounds").count { it.str("tag") == hop1 })
-        for (group in root.objects("outbounds").filter { it.str("type") in setOf("selector", "urltest") }) {
-            assertFalse(group["outbounds"]!!.strings().any { it.startsWith("${node.id.tag}-") })
+        assertEquals(1, root.objects("proxies").count { it.str("name") == hop1 })
+        for (group in root.objects("proxy-groups")) {
+            assertFalse(group["proxies"]!!.strings().any { it.startsWith("${node.id.tag}-") })
         }
     }
 
@@ -110,19 +110,19 @@ class ChainConfigTest {
         val cfg = gen.probeConfig(listOf(node))
         assertEquals(listOf(node.id.tag), cfg.nodeTags)
         val root = Fixtures.parse(cfg.json.raw())
-        assertEquals(listOf(node.id.tag, "${node.id.tag}-1"), root.objects("outbounds").map { it.str("tag") })
+        assertEquals(listOf(node.id.tag, "${node.id.tag}-1"), root.objects("proxies").map { it.str("name") })
     }
 
     @Test
-    fun `wireguard hops go to endpoints and wireguard nodes keep their resolver behind a hop`() {
+    fun `wireguard hops and nodes use proxies and retain their IP preference`() {
         val viaWg = chained(Fixtures.trojanGrpc, Fixtures.wireguard)
         val wgViaTrojan = chained(Fixtures.wireguard, Fixtures.trojanGrpc)
         val root = main(viaWg, wgViaTrojan)
-        assertEquals("wireguard", root.objects("endpoints").single { it.str("tag") == "${viaWg.id.tag}-1" }.str("type"))
-        val wg = root.objects("endpoints").single { it.str("tag") == wgViaTrojan.id.tag }
-        assertEquals("${wgViaTrojan.id.tag}-1", wg.str("detour"))
-        assertEquals("local", wg["domain_resolver"]!!.jsonObject.str("server"))
-        assertEquals("trojan", root.objects("outbounds").single { it.str("tag") == "${wgViaTrojan.id.tag}-1" }.str("type"))
+        assertEquals("wireguard", root.objects("proxies").single { it.str("name") == "${viaWg.id.tag}-1" }.str("type"))
+        val wg = root.objects("proxies").single { it.str("name") == wgViaTrojan.id.tag }
+        assertEquals("${wgViaTrojan.id.tag}-1", wg.str("dialer-proxy"))
+        assertEquals("ipv4-prefer", wg.str("ip-version"))
+        assertEquals("trojan", root.objects("proxies").single { it.str("name") == "${wgViaTrojan.id.tag}-1" }.str("type"))
     }
 
     @Test
@@ -136,7 +136,7 @@ class ChainConfigTest {
         assertTrue(cfg.rejected[node.id]?.startsWith("chain hop 1: REALITY public_key") == true, cfg.rejected[node.id])
         assertEquals("chain longer than 3", cfg.rejected[tooLong.id])
         assertEquals(listOf(Fixtures.socks.id.tag), cfg.nodeTags)
-        assertTrue(Fixtures.parse(cfg.json.raw()).objects("outbounds").none { it.str("tag")!!.startsWith(node.id.tag) })
+        assertTrue(Fixtures.parse(cfg.json.raw()).objects("proxies").none { it.str("name")!!.startsWith(node.id.tag) })
     }
 
     @Test
@@ -144,16 +144,16 @@ class ChainConfigTest {
         val node = chained(Fixtures.trojanGrpc, Fixtures.socks)
         val root = main(node)
         val hop = "${node.id.tag}-1"
-        val outbounds = root.objects("outbounds").map { o ->
-            when (o.str("tag")) {
-                ConfigGenerator.TAG_PROXY -> JsonObject(o + ("outbounds" to JsonArray((o["outbounds"]!!.strings() + hop).map(::JsonPrimitive))))
-                hop -> JsonObject(o + ("detour" to JsonPrimitive(node.id.tag)))
+        val outbounds = (root.objects("proxies") + root.objects("proxy-groups")).map { o ->
+            when (o.str("name")) {
+                ConfigGenerator.TAG_PROXY -> JsonObject(o + ("proxies" to JsonArray((o["proxies"]!!.strings() + hop).map(::JsonPrimitive))))
+                hop -> JsonObject(o + ("dialer-proxy" to JsonPrimitive(node.id.tag)))
                 else -> o
             }
         }
-        val violations = gen.validate(JsonObject(root + ("outbounds" to JsonArray(outbounds))).toString(), ConfigKind.MAIN)
+        val violations = gen.validate(JsonObject(root + mapOf("proxies" to JsonArray(outbounds.filter { it.str("type") != "select" }), "proxy-groups" to JsonArray(outbounds.filter { it.str("type") == "select" }))).toString(), ConfigKind.MAIN)
         assertTrue(violations.any { it.contains("lists a chain hop") }, violations.toString())
-        assertTrue(violations.any { it.contains("detour chain from ${node.id.tag} loops") }, violations.toString())
+        assertTrue(violations.any { it.contains("dialer-proxy chain loops") }, violations.toString())
         assertEquals(emptyList(), gen.validate(root.toString(), ConfigKind.MAIN))
     }
 }

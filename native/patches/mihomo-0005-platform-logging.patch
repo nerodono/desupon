@@ -1,0 +1,326 @@
+--- a/log/log.go
++++ b/log/log.go
+@@ -1,104 +1,68 @@
++// Desupon routes enabled logs to an in-process sink, never stdout or logcat.
+ package log
+ 
+ import (
+ 	"fmt"
+ 	"os"
++	"sync/atomic"
+ 
+ 	"github.com/metacubex/mihomo/common/observable"
+-
+-	log "github.com/sirupsen/logrus"
+ )
+-
+-var (
+-	logCh  = make(chan Event)
+-	source = observable.NewObservable[Event](logCh)
+-	level  = INFO
+-)
+-
+-func init() {
+-	log.SetOutput(os.Stdout)
+-	log.SetLevel(log.DebugLevel)
+-	log.SetFormatter(&log.TextFormatter{
+-		FullTimestamp:             true,
+-		TimestampFormat:           "2006-01-02T15:04:05.000000000Z07:00",
+-		EnvironmentOverrideColors: true,
+-	})
+-}
+ 
+ type Event struct {
+ 	LogLevel LogLevel
+ 	Payload  string
+ }
+ 
+-func (e *Event) Type() string {
+-	return e.LogLevel.String()
+-}
++func (e *Event) Type() string { return e.LogLevel.String() }
+ 
+-func Infoln(format string, v ...any) {
+-	event := newLog(INFO, format, v...)
+-	logCh <- event
+-	print(event)
+-}
++var level = func() *atomic.Int32 {
++	value := new(atomic.Int32)
++	value.Store(int32(SILENT))
++	return value
++}()
++var sink atomic.Value
+ 
+-func Warnln(format string, v ...any) {
+-	event := newLog(WARNING, format, v...)
+-	logCh <- event
+-	print(event)
+-}
++// SetSink installs the app's bounded, synchronous log consumer.
++func SetSink(consume func(Event)) { sink.Store(consume) }
++func Level() LogLevel             { return LogLevel(level.Load()) }
++func SetLevel(value LogLevel)     { level.Store(int32(value)) }
++func Enabled(value LogLevel) bool { return value >= Level() && value < SILENT }
+ 
+-func Errorln(format string, v ...any) {
+-	event := newLog(ERROR, format, v...)
+-	logCh <- event
+-	print(event)
+-}
+-
+-func Debugln(format string, v ...any) {
+-	event := newLog(DEBUG, format, v...)
+-	logCh <- event
+-	print(event)
+-}
+-
+-func Fatalln(format string, v ...any) {
+-	log.Fatalf(format, v...)
+-}
+-
+-func Subscribe() observable.Subscription[Event] {
+-	sub, _ := source.Subscribe()
+-	return sub
+-}
+-
+-func UnSubscribe(sub observable.Subscription[Event]) {
+-	source.UnSubscribe(sub)
+-}
+-
+-func Level() LogLevel {
+-	return level
+-}
+-
+-func SetLevel(newLevel LogLevel) {
+-	level = newLevel
+-}
+-
+-func print(data Event) {
+-	if data.LogLevel < level {
++func write(value LogLevel, format string, args ...any) {
++	if !Enabled(value) {
+ 		return
+ 	}
+-
+-	switch data.LogLevel {
+-	case INFO:
+-		log.Infoln(data.Payload)
+-	case WARNING:
+-		log.Warnln(data.Payload)
+-	case ERROR:
+-		log.Errorln(data.Payload)
+-	case DEBUG:
+-		log.Debugln(data.Payload)
++	if consume, ok := sink.Load().(func(Event)); ok {
++		consume(Event{LogLevel: value, Payload: fmt.Sprintf(format, args...)})
+ 	}
+ }
+ 
+-func newLog(logLevel LogLevel, format string, v ...any) Event {
+-	return Event{
+-		LogLevel: logLevel,
+-		Payload:  fmt.Sprintf(format, v...),
++// Sing's variadic logger must also check the threshold before formatting args.
++func writeArgs(value LogLevel, args ...any) {
++	if !Enabled(value) {
++		return
++	}
++	if consume, ok := sink.Load().(func(Event)); ok {
++		consume(Event{LogLevel: value, Payload: fmt.Sprint(args...)})
+ 	}
+ }
++
++func Infoln(format string, args ...any)  { write(INFO, format, args...) }
++func Warnln(format string, args ...any)  { write(WARNING, format, args...) }
++func Errorln(format string, args ...any) { write(ERROR, format, args...) }
++func Debugln(format string, args ...any) { write(DEBUG, format, args...) }
++func Fatalln(format string, args ...any) {
++	write(ERROR, format, args...)
++	os.Exit(1)
++}
++
++// Embedded builds have no controller. Only the platform sink receives events.
++var noEvents = func() observable.Subscription[Event] {
++	ch := make(chan Event)
++	close(ch)
++	return ch
++}()
++
++func Subscribe() observable.Subscription[Event]  { return noEvents }
++func UnSubscribe(observable.Subscription[Event]) {}
+--- a/log/sing.go
++++ b/log/sing.go
+@@ -2,7 +2,7 @@
+ 
+ import (
+ 	"context"
+-	"fmt"
++	"os"
+ 
+ 	L "github.com/metacubex/sing/common/logger"
+ )
+@@ -10,59 +10,63 @@
+ type singLogger struct{}
+ 
+ func (l singLogger) TraceContext(ctx context.Context, args ...any) {
+-	Debugln(fmt.Sprint(args...))
++	writeArgs(DEBUG, args...)
+ }
+ 
+ func (l singLogger) DebugContext(ctx context.Context, args ...any) {
+-	Debugln(fmt.Sprint(args...))
++	writeArgs(DEBUG, args...)
+ }
+ 
+ func (l singLogger) InfoContext(ctx context.Context, args ...any) {
+-	Infoln(fmt.Sprint(args...))
++	writeArgs(INFO, args...)
+ }
+ 
+ func (l singLogger) WarnContext(ctx context.Context, args ...any) {
+-	Warnln(fmt.Sprint(args...))
++	writeArgs(WARNING, args...)
+ }
+ 
+ func (l singLogger) ErrorContext(ctx context.Context, args ...any) {
+-	Errorln(fmt.Sprint(args...))
++	writeArgs(ERROR, args...)
+ }
+ 
+ func (l singLogger) FatalContext(ctx context.Context, args ...any) {
+-	Fatalln(fmt.Sprint(args...))
++	writeArgs(ERROR, args...)
++	os.Exit(1)
+ }
+ 
+ func (l singLogger) PanicContext(ctx context.Context, args ...any) {
+-	Fatalln(fmt.Sprint(args...))
++	writeArgs(ERROR, args...)
++	os.Exit(1)
+ }
+ 
+ func (l singLogger) Trace(args ...any) {
+-	Debugln(fmt.Sprint(args...))
++	writeArgs(DEBUG, args...)
+ }
+ 
+ func (l singLogger) Debug(args ...any) {
+-	Debugln(fmt.Sprint(args...))
++	writeArgs(DEBUG, args...)
+ }
+ 
+ func (l singLogger) Info(args ...any) {
+-	Infoln(fmt.Sprint(args...))
++	writeArgs(INFO, args...)
+ }
+ 
+ func (l singLogger) Warn(args ...any) {
+-	Warnln(fmt.Sprint(args...))
++	writeArgs(WARNING, args...)
+ }
+ 
+ func (l singLogger) Error(args ...any) {
+-	Errorln(fmt.Sprint(args...))
++	writeArgs(ERROR, args...)
+ }
+ 
+ func (l singLogger) Fatal(args ...any) {
+-	Fatalln(fmt.Sprint(args...))
++	writeArgs(ERROR, args...)
++	os.Exit(1)
+ }
+ 
+ func (l singLogger) Panic(args ...any) {
+-	Fatalln(fmt.Sprint(args...))
++	writeArgs(ERROR, args...)
++	os.Exit(1)
+ }
+ 
+ type singInfoToDebugLogger struct {
+@@ -70,11 +74,11 @@
+ }
+ 
+ func (l singInfoToDebugLogger) InfoContext(ctx context.Context, args ...any) {
+-	Debugln(fmt.Sprint(args...))
++	writeArgs(DEBUG, args...)
+ }
+ 
+ func (l singInfoToDebugLogger) Info(args ...any) {
+-	Debugln(fmt.Sprint(args...))
++	writeArgs(DEBUG, args...)
+ }
+ 
+ var SingLogger L.ContextLogger = singLogger{}
+--- a/adapter/outbound/wireguard.go
++++ b/adapter/outbound/wireguard.go
+@@ -31,7 +31,6 @@
+ 	"github.com/metacubex/wireguard-go/device"
+ 	"github.com/metacubex/wireguard-go/tun"
+ 
+-	"github.com/metacubex/sing/common/debug"
+ 	E "github.com/metacubex/sing/common/exceptions"
+ 	M "github.com/metacubex/sing/common/metadata"
+ )
+@@ -303,10 +302,10 @@
+ 
+ func (w wgSingErrorHandler) NewError(ctx context.Context, err error) {
+ 	if E.IsClosedOrCanceled(err) {
+-		log.SingLogger.Debug(fmt.Sprintf("[WG](%s) connection closed: %s", w.name, err))
++		log.Debugln("[WG](%s) connection closed: %s", w.name, err)
+ 		return
+ 	}
+-	log.SingLogger.Error(fmt.Sprintf("[WG](%s) %s", w.name, err))
++	log.Errorln("[WG](%s) %s", w.name, err)
+ }
+ 
+ type wgNetDialer struct {
+@@ -557,10 +556,14 @@
+ 
+ 	logger := &device.Logger{
+ 		Verbosef: func(format string, args ...interface{}) {
+-			log.SingLogger.Debug(fmt.Sprintf("[WG](%s) %s", w.option.Name, fmt.Sprintf(format, args...)))
++			if log.Enabled(log.DEBUG) {
++				log.Debugln("[WG](%s) %s", w.option.Name, fmt.Sprintf(format, args...))
++			}
+ 		},
+ 		Errorf: func(format string, args ...interface{}) {
+-			log.SingLogger.Error(fmt.Sprintf("[WG](%s) %s", w.option.Name, fmt.Sprintf(format, args...)))
++			if log.Enabled(log.ERROR) {
++				log.Errorln("[WG](%s) %s", w.option.Name, fmt.Sprintf(format, args...))
++			}
+ 		},
+ 	}
+ 	var wgDevice wireguardGoDevice
+@@ -579,9 +582,6 @@
+ 		}
+ 	}()
+ 
+-	if debug.Enabled {
+-		log.SingLogger.Trace(fmt.Sprintf("[WG](%s) created wireguard ipc conf: \n %s", w.option.Name, ipcConf))
+-	}
+ 	err = wgDevice.IpcSet(ipcConf)
+ 	if err != nil {
+ 		w.initErr = E.Cause(err, "setup wireguard")
+--- a/tunnel/tunnel.go
++++ b/tunnel/tunnel.go
+@@ -625,6 +625,9 @@
+ }
+ 
+ func logMetadataErr(metadata *C.Metadata, rule C.Rule, proxy C.ProxyAdapter, err error) {
++	if !log.Enabled(log.WARNING) {
++		return
++	}
+ 	if rule == nil {
+ 		log.Warnln("[%s] dial %s %s --> %s error: %s", strings.ToUpper(metadata.NetWork.String()), proxy.Name(), metadata.SourceDetail(), metadata.RemoteAddress(), err.Error())
+ 	} else {
+@@ -633,6 +636,9 @@
+ }
+ 
+ func logMetadata(metadata *C.Metadata, rule C.Rule, remoteConn C.Connection) {
++	if !log.Enabled(log.INFO) {
++		return
++	}
+ 	switch {
+ 	case metadata.SpecialProxy != "":
+ 		log.Infoln("[%s] %s --> %s using %s", strings.ToUpper(metadata.NetWork.String()), metadata.SourceDetail(), metadata.RemoteAddress(), remoteConn.Chains().String())

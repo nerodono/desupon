@@ -127,13 +127,13 @@ object Nodes {
     /** VLESS over XHTTP on HTTP/2: every flow shares one TCP connection. */
     fun vlessH2(name: String, country: String? = "NL"): Node = vlessXhttp(name, country, alpn = "\"h2\"", udpOnly = false)
 
-    /** A Shadowsocks exit dialed through a VLESS-over-QUIC hop. */
-    fun ssViaVlessQuic(name: String, country: String? = "NL"): Node {
+    /** A Shadowsocks exit dialed through a VLESS XHTTP-over-HTTP/3 hop. */
+    fun ssViaVlessH3(name: String, country: String? = "NL"): Node {
         val host = nextHost()
         val hop = """{"type":"vless","server":"${nextHost()}","server_port":443,"uuid":"$UUID",""" +
-            """"tls":{"enabled":true,"server_name":"v.test","alpn":["h3"]},"transport":{"type":"quic"}}"""
+            """"tls":{"enabled":true,"server_name":"v.test","alpn":["h3"]},"transport":{"type":"xhttp","mode":"stream-one","path":"/q"}}"""
         return outbound(
-            name, country, Protocol.SHADOWSOCKS, host, udpOnly = false, via = listOf("vless-quic-hop-$name"),
+            name, country, Protocol.SHADOWSOCKS, host, udpOnly = false, via = listOf("vless-h3-hop-$name"),
             json = """{"type":"shadowsocks","server":"$host","server_port":8388,"method":"2022-blake3-aes-128-gcm",""" +
                 """"password":"WlpaWlpaWlpaWlpaWlpaWg==","chain":[$hop]}""",
         )
@@ -308,7 +308,7 @@ class FakeLibbox(private val journal: Journal) : LibboxControl {
     }
 
     private companion object {
-        const val PLACEHOLDER = "\"final\":\"block\""
+        const val PLACEHOLDER = "MATCH,REJECT"
     }
 }
 
@@ -362,7 +362,7 @@ class FakeProber(private val journal: Journal) : Prober {
         if (tag in alive && !(live && tag in liveDead)) ProbeResult.Ok(ProbeStage.GET204, rtt[tag] ?: 100, connectMs = connect[tag] ?: 0, warm = true) else ProbeResult.Fail(ProbeStage.GET204, "timeout")
 
     private companion object {
-        val TAG = Regex("\"tag\":\"(n-[0-9a-f]+)\"")
+        val TAG = Regex("\"name\":\"(n-[0-9a-f]+)\"")
     }
 }
 

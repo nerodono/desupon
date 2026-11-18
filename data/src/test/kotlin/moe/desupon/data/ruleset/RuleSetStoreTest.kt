@@ -38,7 +38,7 @@ class RuleSetStoreTest {
 
     private fun converted(vararg names: String) {
         geo.sets.mkdirs()
-        names.forEach { geo.set(it).writeText("SRS") }
+        names.forEach { geo.set(it).writeText("DOMAIN,example.org\n") }
     }
 
     @Test
@@ -54,13 +54,13 @@ class RuleSetStoreTest {
         val sets = store.install()
         assertEquals(store.available.value.map { it.name }.toSet(), sets.keys)
         assertEquals(sets, store.sets.value)
-        assertEquals(LocalRuleSet(File(dir, "geoip-ru.srs").absolutePath, domainBased = false), sets[RuleSetStore.GEOIP_RU])
+        assertEquals(LocalRuleSet(File(dir, "geoip-ru.txt").absolutePath, domainBased = false), sets[RuleSetStore.GEOIP_RU])
         assertTrue(sets[RuleSetStore.GEOSITE_CATEGORY_RU]!!.domainBased)
 
         val notice = context.assets.open("ruleset/NOTICE").bufferedReader().readText()
         for (set in sets.values) {
             val f = File(set.path)
-            assertEquals("SRS", String(f.readBytes().copyOf(3)))
+            assertTrue(f.readLines().all { if (set.domainBased) it.startsWith("DOMAIN") else '/' in it && ',' !in it })
             assertTrue(sha256(f) in notice, "checksum of ${f.name} is not in NOTICE")
         }
     }
@@ -97,7 +97,7 @@ class RuleSetStoreTest {
 
         val sets = store.sets.value
         assertEquals(LocalRuleSet(geo.set("geoip-ru").absolutePath, domainBased = false), sets["geoip-ru"])
-        assertEquals(LocalRuleSet(File(dir, "geosite-category-ru.srs").absolutePath), sets["geosite-category-ru"], "not converted: bundled")
+        assertEquals(LocalRuleSet(File(dir, "geosite-category-ru.txt").absolutePath), sets["geosite-category-ru"], "not converted: bundled")
         assertEquals(LocalRuleSet(geo.set("geosite-geolocation-not-cn").absolutePath), sets["geosite-geolocation-not-cn"])
         assertFalse("geoip-ru-blocked" in sets, "listed but not converted")
 
@@ -128,7 +128,7 @@ class RuleSetStoreTest {
 
         index(GeoKind.GEOIP, GeoCategory("RU-BLOCKED", "geoip-ru-blocked", 1))
         store.refresh()
-        assertEquals(File(dir, "geoip-ru.srs").absolutePath, store.sets.value.getValue("geoip-ru").path)
+        assertEquals(File(dir, "geoip-ru.txt").absolutePath, store.sets.value.getValue("geoip-ru").path)
 
         geo.index(GeoKind.GEOIP).writeText("{not json")
         store.refresh()

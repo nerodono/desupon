@@ -9,12 +9,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import moe.desupon.core.libbox.CommandClientHandler
 import moe.desupon.model.routing.AppSplit
 import moe.desupon.platform.log.CoreException
 import moe.desupon.platform.log.CoreLogEntry
-import moe.desupon.platform.log.CoreLogLevel
-import java.util.Collections
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
@@ -26,7 +24,7 @@ import kotlin.test.assertTrue
 
 class LibboxCommandTest {
     private class FakeGateway : CoreGateway {
-        val calls: MutableList<String> = Collections.synchronizedList(mutableListOf())
+        val calls: MutableList<String> = CopyOnWriteArrayList()
         var connectGate = CountDownLatch(0)
         var failReload = false
 
@@ -57,27 +55,24 @@ class LibboxCommandTest {
             calls += "closeService"
         }
 
-        val handlers: MutableList<Pair<Boolean, CommandClientHandler>> = Collections.synchronizedList(mutableListOf())
+        val handlers: MutableList<CoreClientHandler> = CopyOnWriteArrayList()
 
-        override fun newClient(handler: CommandClientHandler, logs: Boolean): CoreClient {
-            handlers += logs to handler
-            val tag = if (logs) "log:" else ""
+        override fun newClient(handler: CoreClientHandler): CoreClient {
+            handlers += handler
             return object : CoreClient {
                 override fun connect() {
-                    calls += "${tag}connect"
+                    calls += "connect"
                     connectGate.await(5, TimeUnit.SECONDS)
-                    calls += "${tag}connected"
+                    calls += "connected"
                 }
 
                 override fun disconnect() {
-                    calls += "${tag}disconnect"
+                    calls += "disconnect"
                 }
             }
         }
 
-        fun streamCalls() = calls.toList().filterNot { it.startsWith("log:") }
-
-        fun logClients() = handlers.toList().filter { it.first }.map { it.second }
+        fun streamCalls() = calls.toList()
     }
 
     private val core = FakeGateway()
@@ -102,9 +97,8 @@ class LibboxCommandTest {
         val cmd = command(observe = false)
         cmd.reload("{}", AppSplit())
         cmd.select("proxy", "node")
-        assertEquals(0, core.handlers.count { !it.first })
+        assertEquals(0, core.handlers.size)
         assertTrue("select:proxy/node" in core.calls)
-        assertEquals(1, core.logClients().size, "diagnostics remain available")
         cmd.stop()
     }
 
@@ -116,20 +110,20 @@ class LibboxCommandTest {
         awaitCall("connected")
         val connections = readers.launch { cmd.connections.collect {} }
         val groups = readers.launch { cmd.groups.collect {} }
-        assertEquals(1, core.handlers.count { !it.first })
+        assertEquals(1, core.handlers.size)
         status.cancel()
         connections.cancel()
         assertFalse("disconnect" in core.calls)
-        val stale = core.handlers.last { !it.first }.second
+        val stale = core.handlers.last()
         groups.cancel()
         awaitCall("disconnect")
-        stale.disconnected("screen off")
+        stale.disconnected()
         delay(600)
-        assertEquals(1, core.handlers.count { !it.first }, "a suspended stream must not redial")
+        assertEquals(1, core.handlers.size, "a suspended stream must not redial")
 
         val resumed = readers.launch { cmd.connections.collect {} }
         awaitCall("connected", 2)
-        assertEquals(2, core.handlers.count { !it.first }, "screen on opens a fresh stream and snapshot")
+        assertEquals(2, core.handlers.size, "screen on opens a fresh stream and snapshot")
         cmd.stop()
         awaitCall("disconnect", 2)
         resumed.cancel()
@@ -144,14 +138,14 @@ class LibboxCommandTest {
         cmd.stop()
         awaitCall("disconnect")
         val connections = readers.launch { cmd.connections.collect {} }
-        assertEquals(1, core.handlers.count { !it.first })
+        assertEquals(1, core.handlers.size)
         cmd.reload("{}", AppSplit())
-        assertEquals(2, core.handlers.count { !it.first })
+        assertEquals(2, core.handlers.size)
         status.cancel()
         connections.cancel()
         awaitCall("disconnect", 2)
         cmd.reload("{}", AppSplit())
-        assertEquals(2, core.handlers.count { !it.first }, "reload without readers leaves polling stopped")
+        assertEquals(2, core.handlers.size, "reload without readers leaves polling stopped")
         cmd.stop()
     }
 
@@ -167,7 +161,7 @@ class LibboxCommandTest {
         core.connectGate.countDown()
         awaitCall("connected")
         awaitCall("disconnect", 2)
-        assertEquals(1, core.handlers.count { !it.first }, "retiring a blocked dial must not redial")
+        assertEquals(1, core.handlers.size, "retiring a blocked dial must not redial")
         cmd.stop()
     }
 
@@ -184,50 +178,48 @@ class LibboxCommandTest {
     }
 
     @Test
-    fun theLogStreamOpensOnceAndOutlivesReloadsAndStop() = runBlocking<Unit> {
+    fun reloadRestartsOnlyObservedSnapshots() = runBlocking<Unit> {
         val cmd = command()
         cmd.reload("{}", AppSplit())
         cmd.reload("{}", AppSplit())
         cmd.stop()
-        delay(100)
-        assertEquals(1, core.logClients().size, "one log client per server")
-        assertEquals(2, core.handlers.count { !it.first }, "a stream client per reload")
-        assertFalse("log:disconnect" in core.calls, "the log stream stays until the server detaches")
+        awaitCall("disconnect", 2)
+        assertEquals(2, core.handlers.size, "one snapshot client per reload")
         val counts = core.streamCalls().groupingBy { it }.eachCount()
         assertEquals(mapOf("reload" to 2, "connect" to 2, "connected" to 2, "disconnect" to 2, "closeService" to 1), counts)
     }
 
     @Test
-    fun aFailedLogStreamRedialsWithAFreshClientAndTheOldOneGoesQuiet() = runBlocking<Unit> {
-        val cmd = command()
+    fun logObserversNeverOpenSamplersAcrossReloadAndStop() = runBlocking<Unit> {
+        val cmd = command(observe = false)
+        val seen = CopyOnWriteArrayList<CoreLogEntry>()
+        val collector = readers.launch(start = CoroutineStart.UNDISPATCHED) { cmd.logs.collect { seen += it } }
         cmd.reload("{}", AppSplit())
-        val first = core.logClients().single()
-        first.disconnected("log stream recv: rpc error: code = Unavailable desc = error reading from server: EOF")
-        delay(1_000)
-        assertEquals(2, core.logClients().size)
-        first.disconnected("again")
-        delay(1_000)
-        assertEquals(2, core.logClients().size, "a replaced client's callbacks are ignored")
+        cmd.reload("{}", AppSplit())
+        cmd.stop()
+        delay(100)
+        assertTrue(core.handlers.isEmpty(), "a logs observer must not create a native sampler")
+        assertEquals(listOf("reload", "reload", "closeService"), core.calls.toList())
+        assertTrue(seen.isEmpty())
+        assertTrue(cmd.logs.replayCache.isEmpty())
+        collector.cancel()
     }
 
     @Test
-    fun staleStreamEndsAreNotLogged() = runBlocking<Unit> {
+    fun snapshotRecoveryDoesNotPublishLogsAndRetiredCallbacksStayInactive() = runBlocking<Unit> {
         val cmd = command()
-        val seen = Collections.synchronizedList(mutableListOf<CoreLogEntry>())
-        val collector = launch(Dispatchers.IO) { cmd.logs.collect { seen += it } }
-        delay(50)
+        val seen = CopyOnWriteArrayList<CoreLogEntry>()
+        val collector = readers.launch(start = CoroutineStart.UNDISPATCHED) { cmd.logs.collect { seen += it } }
         cmd.reload("{}", AppSplit())
-        val old = core.handlers.last { !it.first }.second
-        cmd.reload("{}", AppSplit())
-        old.disconnected("status stream recv: rpc error: code = Canceled desc = context canceled")
-        val current = core.handlers.last { !it.first }.second
-        current.disconnected("group stream recv: unexpected failure")
-        current.disconnected("status stream recv: rpc error: code = Canceled desc = context canceled")
-        delay(1_000)
-        core.handlers.last { !it.first }.second.disconnected("status stream recv: EOF")
-        delay(100)
+        val first = core.handlers.single()
+        first.disconnected()
+        awaitCall("connected", 2)
+        first.disconnected()
+        delay(600)
+        assertEquals(2, core.handlers.size, "a retired sampler must not restart")
+        assertTrue(seen.isEmpty(), "native sampler recovery must not produce log entries")
         collector.cancel()
-        assertEquals(listOf(CoreLogLevel.WARN, CoreLogLevel.DEBUG), seen.map { it.level }, "only current clients are noted, routine ends at debug")
+        cmd.stop()
     }
 
     @Test

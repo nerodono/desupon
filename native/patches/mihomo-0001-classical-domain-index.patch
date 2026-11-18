@@ -1,0 +1,211 @@
+--- a/rules/provider/classical_strategy.go
++++ b/rules/provider/classical_strategy.go
+@@ -2,7 +2,9 @@
+ 
+ import (
+ 	"fmt"
++	"strings"
+ 
++	"github.com/metacubex/mihomo/component/trie"
+ 	C "github.com/metacubex/mihomo/constant"
+ 	P "github.com/metacubex/mihomo/constant/provider"
+ 	"github.com/metacubex/mihomo/log"
+@@ -10,9 +12,13 @@
+ )
+ 
+ type classicalStrategy struct {
+-	rules []C.Rule
+-	count int
+-	parse common.ParseRuleFunc
++	rules         []C.Rule
++	count         int
++	parse         common.ParseRuleFunc
++	exactBuilder  trie.DomainSetBuilder
++	suffixBuilder trie.DomainSetBuilder
++	exact         *trie.DomainSet
++	suffix        *trie.DomainSet
+ }
+ 
+ func (c *classicalStrategy) Behavior() P.RuleBehavior {
+@@ -20,6 +26,25 @@
+ }
+ 
+ func (c *classicalStrategy) Match(metadata *C.Metadata, helper C.RuleMatchHelper) bool {
++	host := metadata.RuleHost()
++	// Classical DOMAIN rules compare literal, case-sensitive strings. The
++	// succinct domain set folds case, so only query it for already-lowercase
++	// candidates; a suffix may still follow a mixed-case prefix.
++	if c.exact != nil && host == strings.ToLower(host) && c.exact.Has(host) {
++		return true
++	}
++	if c.suffix != nil {
++		for candidate := host; ; {
++			if candidate == strings.ToLower(candidate) && c.suffix.Has(candidate) {
++				return true
++			}
++			_, rest, found := strings.Cut(candidate, ".")
++			if !found {
++				break
++			}
++			candidate = rest
++		}
++	}
+ 	for _, rule := range c.rules {
+ 		if m, _ := rule.Match(metadata, helper); m {
+ 			return true
+@@ -36,6 +61,10 @@
+ func (c *classicalStrategy) Reset() {
+ 	c.rules = nil
+ 	c.count = 0
++	c.exactBuilder.Reset()
++	c.suffixBuilder.Reset()
++	c.exact = nil
++	c.suffix = nil
+ }
+ 
+ func (c *classicalStrategy) Insert(rule string) {
+@@ -43,9 +72,30 @@
+ 	if err != nil {
+ 		log.Warnln("parse classical rule [%s] error: %s", rule, err.Error())
+ 	} else {
+-		c.rules = append(c.rules, r)
++		if !c.indexDomain(r) {
++			c.rules = append(c.rules, r)
++		}
+ 		c.count++
+ 	}
++}
++
++// Domain categories can contain millions of entries. Keep ordinary exact and
++// suffix rules in compact indexes rather than allocating and scanning one rule
++// per entry. Keyword, regex and unusual literal rules keep their original matcher.
++func (c *classicalStrategy) indexDomain(rule C.Rule) bool {
++	if rule.RuleType() != C.Domain && rule.RuleType() != C.DomainSuffix {
++		return false
++	}
++	payload := rule.Payload()
++	// Classical DOMAIN treats these characters literally; the trie would give
++	// them wildcard meaning. Invalid trie domains likewise stay in the fallback.
++	if strings.ContainsAny(payload, "*+") || strings.HasPrefix(payload, ".") {
++		return false
++	}
++	if rule.RuleType() == C.Domain {
++		return c.exactBuilder.Insert(payload) == nil
++	}
++	return c.suffixBuilder.Insert(payload) == nil
+ }
+ 
+ func (c *classicalStrategy) payloadToRule(rule string) (C.Rule, error) {
+@@ -57,7 +107,10 @@
+ 	return c.parse(tp, payload, target, params, nil)
+ }
+ 
+-func (c *classicalStrategy) FinishInsert() {}
++func (c *classicalStrategy) FinishInsert() {
++	c.exact = c.exactBuilder.Build()
++	c.suffix = c.suffixBuilder.Build()
++}
+ 
+ func NewClassicalStrategy(parse common.ParseRuleFunc) *classicalStrategy {
+ 	return &classicalStrategy{rules: []C.Rule{}, parse: parse}
+--- /dev/null
++++ b/rules/provider/classical_strategy_test.go
+@@ -0,0 +1,98 @@
++package provider_test
++
++import (
++	"fmt"
++	"testing"
++
++	C "github.com/metacubex/mihomo/constant"
++	"github.com/metacubex/mihomo/rules"
++	"github.com/metacubex/mihomo/rules/common"
++	"github.com/metacubex/mihomo/rules/provider"
++)
++
++func TestClassicalDomainIndexPreservesLiteralMatchers(t *testing.T) {
++	inputs := []string{
++		"DOMAIN,exact.example", "DOMAIN-SUFFIX,suffix.example",
++		"DOMAIN,MiXeD.example", "DOMAIN-SUFFIX,MiXeDSuffix.example",
++		"DOMAIN,*.literal.example", "DOMAIN-SUFFIX,+.literal.example",
++		"DOMAIN,.leading.example", "DOMAIN-SUFFIX,.leading.example",
++		"DOMAIN,tail.example.", "DOMAIN-SUFFIX,tail.example.",
++		"DOMAIN,пример.рф", "DOMAIN-SUFFIX,пример.рф",
++		"DOMAIN-KEYWORD,keyword", `DOMAIN-REGEX,^rx[0-9]{1,3}\.example$`,
++		`DOMAIN-REGEX,\.ru$`,
++	}
++	hosts := []string{
++		"exact.example", "x.exact.example", "EXACT.example", "exact.example.",
++		"suffix.example", "x.suffix.example", "X.suffix.example", "x.SUFFIX.example", "notsuffix.example",
++		"mixed.example", "MiXeD.example", "mixedsuffix.example", "x.mixedsuffix.example",
++		"*.literal.example", "x.literal.example", "+.literal.example", "x.+.literal.example",
++		".leading.example", "x.leading.example", "x..leading.example", "leading.example",
++		"tail.example.", "x.tail.example.", "пример.рф", "ПРИМЕР.рф", "X.пример.рф",
++		"has-keyword.example", "rx12.example", "www.ru", "ru", "elsewhere.test", "",
++	}
++	// Compare each indexed/fallback rule and their union with the original
++	// implementations, including case, boundaries and literal wildcard syntax.
++	groups := [][]string{inputs}
++	for _, input := range inputs {
++		groups = append(groups, []string{input})
++	}
++	for _, group := range groups {
++		strategy := provider.NewClassicalStrategy(rules.ParseRule)
++		var reference []C.Rule
++		for _, input := range group {
++			strategy.Insert(input)
++			tp, payload, target, params := common.ParseRulePayload(input, false)
++			rule, err := rules.ParseRule(tp, payload, target, params, nil)
++			if err != nil {
++				t.Fatal(err)
++			}
++			reference = append(reference, rule)
++		}
++		strategy.FinishInsert()
++		if strategy.Count() != len(group) {
++			t.Fatalf("count = %d", strategy.Count())
++		}
++		for _, host := range hosts {
++			for _, sniffed := range []bool{false, true} {
++				metadata := &C.Metadata{Host: host}
++				if sniffed {
++					metadata.Host = "ignored.test"
++					metadata.SniffHost = host
++				}
++				want := false
++				for _, rule := range reference {
++					if matched, _ := rule.Match(metadata, C.RuleMatchHelper{}); matched {
++						want = true
++						break
++					}
++				}
++				if got := strategy.Match(metadata, C.RuleMatchHelper{}); got != want {
++					t.Fatalf("rules %v host %q sniff %t: got %t want %t", group, host, sniffed, got, want)
++				}
++			}
++		}
++		strategy.Reset()
++		strategy.Insert("DOMAIN,replacement.example")
++		strategy.FinishInsert()
++		if strategy.Count() != 1 || strategy.Match(&C.Metadata{Host: "exact.example"}, C.RuleMatchHelper{}) ||
++			!strategy.Match(&C.Metadata{Host: "replacement.example"}, C.RuleMatchHelper{}) {
++			t.Fatal("reset retained the previous domain index")
++		}
++	}
++}
++
++func BenchmarkClassicalDomainIndex(b *testing.B) {
++	strategy := provider.NewClassicalStrategy(rules.ParseRule)
++	for i := 0; i < 100_000; i++ {
++		strategy.Insert(fmt.Sprintf("DOMAIN-SUFFIX,d%d.example", i))
++	}
++	strategy.FinishInsert()
++	metadata := &C.Metadata{Host: "www.d99999.example"}
++	b.ReportAllocs()
++	b.ResetTimer()
++	for i := 0; i < b.N; i++ {
++		if !strategy.Match(metadata, C.RuleMatchHelper{}) {
++			b.Fatal("missing domain")
++		}
++	}
++}

@@ -14,7 +14,7 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalCoroutinesApi::class)
 class CoreLogBufferTest {
     private val source = MutableSharedFlow<CoreLogEntry>(extraBufferCapacity = 64)
-    private val threshold = MutableStateFlow(CoreLogBuffer.DEFAULT_THRESHOLD)
+    private val threshold = MutableStateFlow(CoreLogLevel.NOTICE)
     private var attachListener: ((Boolean) -> Unit)? = null
     private var now = 1_000L
     private val sourceLevels = mutableListOf<CoreLogLevel>()
@@ -34,6 +34,23 @@ class CoreLogBufferTest {
             is LogLine.Entry -> "${it.level} ${it.text}"
             is LogLine.Session -> if (it.started) "started" else "stopped"
         }
+    }
+
+    @Test
+    fun offKeepsNeitherEntriesNorSessionMarkers() = runTest {
+        assertEquals(CoreLogLevel.OFF, CoreLogBuffer.DEFAULT_THRESHOLD)
+        threshold.value = CoreLogLevel.OFF
+        val b = buffer()
+        attachListener!!(true)
+        source.emit(CoreLogEntry(CoreLogLevel.ERROR, "ignored"))
+        assertTrue(b.snapshot().isEmpty())
+        threshold.value = CoreLogLevel.DEBUG
+        source.emit(CoreLogEntry(CoreLogLevel.DEBUG, "kept", atMs = 42))
+        threshold.value = CoreLogLevel.OFF
+        source.emit(CoreLogEntry(CoreLogLevel.ERROR, "ignored again"))
+        attachListener!!(false)
+        assertEquals(listOf("DEBUG kept"), b.texts())
+        assertEquals(42L, b.snapshot().single().atMs)
     }
 
     @Test

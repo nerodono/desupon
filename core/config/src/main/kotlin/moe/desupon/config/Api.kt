@@ -8,7 +8,7 @@ import moe.desupon.model.node.NodeId
 import moe.desupon.model.node.Tier
 import moe.desupon.model.routing.SplitRule
 
-/** Local rule-set file; [domainBased] sets whether DNS rules may reference it (IP rule-sets there are a legacy address filter). */
+/** Local Mihomo text provider; domain sets use classical rules, IP sets use bare CIDRs. */
 data class LocalRuleSet(
     val path: String,
     val domainBased: Boolean = true,
@@ -26,7 +26,7 @@ data class MainConfigRequest(
     val mtu: Int = ConfigGenerator.DEFAULT_MTU,
     /** Package always routed through `proxy`; the running app's own name, which differs between build types. */
     val selfPackage: String = ConfigGenerator.SELF_PACKAGE,
-    /** Selector default, so the box starts on the brain's seed; the first node when absent or not built. */
+    /** First selector member, so Mihomo starts on the brain's seed; the first node when absent or not built. */
     val preferred: NodeId? = null,
 )
 

@@ -56,42 +56,21 @@ class GoldenTest {
         )
     }
 
-    /** One broken rule per file, cut from a valid single-node probe config. */
+    /** These malformed credentials must be rejected by both Kotlin and the actual Mihomo parser. */
     private fun invalid(): Map<String, String> = with(Fixtures) {
         fun single(node: moe.desupon.model.node.Node, edit: (MutableMap<String, JsonElement>) -> Unit): String {
             val root = parse(gen.probeConfig(listOf(node)).json.raw()).toMutableMap()
-            val section = if (node.isEndpoint) "endpoints" else "outbounds"
-            val item = (root[section] as JsonArray).single().jsonObject.toMutableMap().also(edit)
-            root[section] = JsonArray(listOf(JsonObject(item)))
+            val item = (root["proxies"] as JsonArray).single().jsonObject.toMutableMap().also(edit)
+            root["proxies"] = JsonArray(listOf(JsonObject(item)))
             return JsonObject(root).toString()
         }
-
-        fun MutableMap<String, JsonElement>.edit(key: String, f: (MutableMap<String, JsonElement>) -> Unit) {
-            this[key] = JsonObject(this[key]!!.jsonObject.toMutableMap().also(f))
-        }
         mapOf(
-            "invalid/xhttp-no-padding.json" to single(vlessXhttp) { o -> o.edit("transport") { it.remove("x_padding_bytes") } },
-            "invalid/xhttp-host-header.json" to single(vlessXhttp) { o ->
-                o.edit("transport") { it["headers"] = JsonObject(mapOf("Host" to JsonPrimitive("cdn.example.com"))) }
-            },
-            "invalid/vless-flow-udp443.json" to single(vlessReality) { it["flow"] = JsonPrimitive("xtls-rprx-vision-udp443") },
-            "invalid/wg-peer-reserved.json" to single(wireguard) { o ->
-                val peer = (o["peers"] as JsonArray).single().jsonObject.toMutableMap()
-                peer["reserved"] = JsonArray(listOf(JsonPrimitive(1), JsonPrimitive(2), JsonPrimitive(3)))
-                o["peers"] = JsonArray(listOf(JsonObject(peer)))
-            },
-            "invalid/wg-short-private-key.json" to single(wireguard) { it["private_key"] = JsonPrimitive(SHORT_KEY) },
+            "invalid/wg-short-private-key.json" to single(wireguard) { it["private-key"] = JsonPrimitive(SHORT_KEY) },
             "invalid/reality-short-public-key.json" to single(vlessReality) { o ->
-                o.edit("tls") { t -> t.edit("reality") { it["public_key"] = JsonPrimitive(SHORT_KEY.trimEnd('=')) } }
+                o["reality-opts"] = JsonObject(o["reality-opts"]!!.jsonObject + ("public-key" to JsonPrimitive(SHORT_KEY.trimEnd('='))))
             },
             "invalid/ss2022-key-length.json" to single(shadowsocks) { it["password"] = JsonPrimitive(WG_PSK) },
             "invalid/tuic-uuid.json" to single(tuic) { it["uuid"] = JsonPrimitive("not-a-uuid") },
-            "invalid/juicity-pin.json" to single(juicity) { it["pinned_certchain_sha256"] = JsonPrimitive(SHORT_KEY) },
-            "invalid/wg-as-outbound.json" to parse(gen.probeConfig(listOf(wireguard)).json.raw()).let { root ->
-                val out = root.toMutableMap()
-                out["outbounds"] = out.remove("endpoints")!!
-                JsonObject(out).toString()
-            },
         )
     }
 

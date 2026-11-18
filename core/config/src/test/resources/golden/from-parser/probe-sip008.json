@@ -1,48 +1,63 @@
 {
-  "log": {
-    "level": "error"
+  "mode": "rule",
+  "log-level": "silent",
+  "ipv6": true,
+  "port": 0,
+  "socks-port": 0,
+  "mixed-port": 0,
+  "redir-port": 0,
+  "tproxy-port": 0,
+  "allow-lan": false,
+  "find-process-mode": "always",
+  "profile": {
+    "store-selected": false,
+    "store-fake-ip": false
   },
   "dns": {
-    "servers": [
-      {
-        "type": "local",
-        "tag": "local"
-      }
-    ]
+    "enable": true,
+    "ipv6": true,
+    "enhanced-mode": "redir-host",
+    "use-hosts": false,
+    "use-system-hosts": false,
+    "default-nameserver": [
+      "system"
+    ],
+    "proxy-server-nameserver": [
+      "system"
+    ],
+    "direct-nameserver": [
+      "system"
+    ],
+    "nameserver": [
+      "system"
+    ],
+    "fake-ip-range": "198.19.250.1/30"
   },
-  "outbounds": [
+  "proxies": [
     {
-      "type": "shadowsocks",
-      "tag": "n-13f0acf4bdd8ecc6",
+      "name": "n-13f0acf4bdd8ecc6",
+      "type": "ss",
       "server": "sg.example.com",
-      "server_port": 8388,
-      "method": "chacha20-ietf-poly1305",
+      "port": 8388,
+      "ip-version": "ipv4-prefer",
+      "udp": true,
+      "cipher": "chacha20-ietf-poly1305",
       "password": "synthetic-ss-pass",
-      "plugin": "obfs-local",
-      "plugin_opts": "obfs=http;obfs-host=www.example.org",
-      "domain_resolver": {
-        "server": "local",
-        "strategy": "prefer_ipv4"
+      "plugin": "obfs",
+      "plugin-opts": {
+        "mode": "http",
+        "host": "www.example.org"
       }
     },
     {
-      "type": "shadowsocks",
-      "tag": "n-1f8d985322727ad2",
+      "name": "n-1f8d985322727ad2",
+      "type": "ss",
       "server": "2001:db8::5",
-      "server_port": 8389,
-      "method": "2022-blake3-aes-128-gcm",
-      "password": "ZGVzdXBvbi1zczE2LWtleQ==",
-      "domain_resolver": {
-        "server": "local",
-        "strategy": "prefer_ipv4"
-      }
+      "port": 8389,
+      "ip-version": "ipv4-prefer",
+      "udp": true,
+      "cipher": "2022-blake3-aes-128-gcm",
+      "password": "ZGVzdXBvbi1zczE2LWtleQ=="
     }
-  ],
-  "route": {
-    "auto_detect_interface": true,
-    "default_domain_resolver": {
-      "server": "local",
-      "strategy": "prefer_ipv4"
-    }
-  }
+  ]
 }

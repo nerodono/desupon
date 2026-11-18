@@ -127,6 +127,7 @@ internal object Normalizer {
             if (o.str("up") == null && (o.int("up_mbps") ?: 0) <= 0) issues.unsupported("hysteria upload rate missing")
             if (o.str("down") == null && (o.int("down_mbps") ?: 0) <= 0) issues.unsupported("hysteria download rate missing")
         }
+        if (type == "juicity") issues.unsupported("Juicity is not supported by Mihomo")
 
         if (type == "wireguard") {
             o = o.with("private_key", JsonPrimitive(Keys.std(o.str("private_key") ?: malformed("missing private key"), 32, "private key")))

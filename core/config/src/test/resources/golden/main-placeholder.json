@@ -1,54 +1,65 @@
 {
-  "log": {
-    "level": "warn"
+  "mode": "rule",
+  "log-level": "silent",
+  "ipv6": true,
+  "port": 0,
+  "socks-port": 0,
+  "mixed-port": 0,
+  "redir-port": 0,
+  "tproxy-port": 0,
+  "allow-lan": false,
+  "find-process-mode": "always",
+  "profile": {
+    "store-selected": false,
+    "store-fake-ip": false
   },
   "dns": {
-    "servers": [
-      {
-        "type": "local",
-        "tag": "local"
-      }
+    "enable": true,
+    "ipv6": true,
+    "enhanced-mode": "redir-host",
+    "use-hosts": false,
+    "use-system-hosts": false,
+    "default-nameserver": [
+      "system"
     ],
-    "strategy": "prefer_ipv4"
+    "proxy-server-nameserver": [
+      "system"
+    ],
+    "direct-nameserver": [
+      "system"
+    ],
+    "nameserver": [
+      "rcode://refused"
+    ],
+    "fake-ip-range": "198.19.250.1/30"
   },
-  "inbounds": [
-    {
-      "type": "tun",
-      "tag": "tun-in",
-      "address": [
-        "198.19.250.1/30",
-        "fdc8:6e1a:9d3f::1/126"
-      ],
-      "mtu": 1500,
-      "auto_route": true,
-      "stack": "gvisor",
-      "route_exclude_address": [
-        "10.0.0.0/8",
-        "172.16.0.0/12",
-        "192.168.0.0/16",
-        "169.254.0.0/16",
-        "fc00::/7",
-        "fe80::/10"
-      ]
-    }
-  ],
-  "outbounds": [
-    {
-      "type": "block",
-      "tag": "block"
-    }
-  ],
-  "route": {
-    "final": "block",
-    "auto_detect_interface": true,
-    "default_domain_resolver": {
-      "server": "local",
-      "strategy": "prefer_ipv4"
-    }
+  "tun": {
+    "enable": true,
+    "stack": "gvisor",
+    "mtu": 1500,
+    "auto-route": false,
+    "auto-detect-interface": false,
+    "dns-hijack": [
+      "any:53",
+      "tcp://any:53"
+    ],
+    "inet4-address": [
+      "198.19.250.1/30"
+    ],
+    "inet6-address": [
+      "fdc8:6e1a:9d3f::1/126"
+    ],
+    "route-exclude-address": [
+      "10.0.0.0/8",
+      "172.16.0.0/12",
+      "192.168.0.0/16",
+      "169.254.0.0/16",
+      "fc00::/7",
+      "fe80::/10"
+    ]
   },
-  "experimental": {
-    "cache_file": {
-      "enabled": true
-    }
-  }
+  "proxies": [],
+  "rules": [
+    "MATCH,REJECT"
+  ]
 }

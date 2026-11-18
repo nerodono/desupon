@@ -1,0 +1,58 @@
+--- a/component/resolver/resolver.go
++++ b/component/resolver/resolver.go
+@@ -104,6 +104,16 @@
+ 
+ // LookupIPv6WithResolver same as LookupIPv6, but with a resolver
+ func LookupIPv6WithResolver(ctx context.Context, host string, r Resolver) ([]netip.Addr, error) {
++	// A literal endpoint needs no DNS lookup. Embedded clients may have a
++	// different IPv6 policy from the process-wide DNS resolver.
++	if ip, err := netip.ParseAddr(host); err == nil {
++		ip = ip.Unmap()
++		if ip.Is6() {
++			return []netip.Addr{ip}, nil
++		}
++		return nil, ErrIPVersion
++	}
++
+ 	if DisableIPv6 {
+ 		return nil, ErrIPv6Disabled
+ 	}
+@@ -116,14 +126,6 @@
+ 		}
+ 	}
+ 
+-	if ip, err := netip.ParseAddr(host); err == nil {
+-		ip = ip.Unmap()
+-		if ip.Is6() {
+-			return []netip.Addr{ip}, nil
+-		}
+-		return nil, ErrIPVersion
+-	}
+-
+ 	if r != nil && r.Invalid() {
+ 		return r.LookupIPv6(ctx, host)
+ 	}
+@@ -157,6 +159,11 @@
+ 		return node.IPs, nil
+ 	}
+ 
++	if ip, err := netip.ParseAddr(host); err == nil {
++		ip = ip.Unmap()
++		return []netip.Addr{ip}, nil
++	}
++
+ 	if r != nil && r.Invalid() {
+ 		if DisableIPv6 {
+ 			return r.LookupIPv4(ctx, host)
+@@ -166,11 +173,6 @@
+ 		return LookupIPv4WithResolver(ctx, host, r)
+ 	}
+ 
+-	if ip, err := netip.ParseAddr(host); err == nil {
+-		ip = ip.Unmap()
+-		return []netip.Addr{ip}, nil
+-	}
+-
+ 	return SystemResolver.LookupIP(ctx, host)
+ }
+ 

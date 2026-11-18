@@ -7,10 +7,11 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-/** The most verbose core level kept at [this] setting; "warnings" keeps the core's start notices too. */
+/** The most verbose Mihomo level kept at [this] setting. */
 fun LogVerbosity.coreLevel(): CoreLogLevel = when (this) {
+    LogVerbosity.OFF -> CoreLogLevel.OFF
     LogVerbosity.ERRORS -> CoreLogLevel.ERROR
-    LogVerbosity.WARNINGS -> CoreLogLevel.NOTICE
+    LogVerbosity.WARNINGS -> CoreLogLevel.WARN
     LogVerbosity.INFO -> CoreLogLevel.INFO
     LogVerbosity.DEBUG -> CoreLogLevel.DEBUG
 }

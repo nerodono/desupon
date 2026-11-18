@@ -18,7 +18,7 @@ class ConfigRedactionTest {
     private fun credentialValues(e: JsonElement, out: MutableSet<String> = HashSet()): Set<String> {
         when (e) {
             is JsonObject -> e.forEach { (k, v) ->
-                if (k in credentialFields && v is JsonPrimitive && v.isString && v.content.length >= 4) out += v.content
+                if (k.replace('-', '_') in credentialFields && v is JsonPrimitive && v.isString && v.content.length >= 4) out += v.content
                 credentialValues(v, out)
             }
             is JsonArray -> e.forEach { credentialValues(it, out) }
@@ -70,5 +70,13 @@ class ConfigRedactionTest {
     @Test
     fun nonJsonIsMaskedWhole() {
         assertEquals(ConfigRedaction.MASK, ConfigRedaction.mask("password=hunter2"))
+    }
+
+    @Test
+    fun mihomoHyphenatedSecretsAreMasked() {
+        val keys = listOf("private-key", "public-key", "pre-shared-key", "short-id", "plugin-opts", "obfs-password", "header-protection-key")
+        val raw = JsonObject(keys.associateWith { JsonPrimitive("secret-$it") }).toString()
+        val redacted = Json.parseToJsonElement(ConfigRedaction.mask(raw)).jsonObject
+        for (key in keys) assertEquals(ConfigRedaction.MASK, redacted[key]!!.jsonPrimitive.content)
     }
 }

@@ -24,6 +24,17 @@ class ConnectionTable(private val closedRetentionMs: Long = 10_000) {
     private val byId = LinkedHashMap<String, ConnInfo>()
     private val closedAt = HashMap<String, Long>()
 
+    /** Mihomo sends active snapshots; retain disappeared connections briefly for stall detection. */
+    fun snapshot(connections: List<ConnInfo>, nowMs: Long): List<ConnInfo> {
+        val active = connections.mapTo(HashSet()) { it.id }
+        val ended = byId.values.filter { !it.closed && it.id !in active }
+        return apply(
+            reset = false,
+            events = connections.map { ConnEvent.New(it) } + ended.map { ConnEvent.Closed(it.id, nowMs, it) },
+            nowMs = nowMs,
+        )
+    }
+
     fun apply(reset: Boolean, events: List<ConnEvent>, nowMs: Long): List<ConnInfo> {
         if (reset) {
             byId.clear()

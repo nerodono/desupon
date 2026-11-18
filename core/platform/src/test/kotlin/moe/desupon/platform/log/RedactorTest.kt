@@ -23,6 +23,12 @@ class RedactorTest {
             "vless://0f8e1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b@192.0.2.7:443?pbk=synthPublicKey&sid=ab12" to "synthPublicKey",
             "reality: sid=ab12cd34 rejected" to "ab12cd34",
             "obfs-password=synthetic-obfs" to "synthetic-obfs",
+            "short-id=deadbeef" to "deadbeef",
+            "private-key=shortKey" to "shortKey",
+            "pre-shared-key=shortPsk" to "shortPsk",
+            "auth-str=smallSecret" to "smallSecret",
+            "header-protection-key=headerSecret" to "headerSecret",
+            "\"public-key\":\"shortPublicKey\"" to "shortPublicKey",
         )
         for ((input, leak) in cases) {
             val out = Redactor.mask(input)

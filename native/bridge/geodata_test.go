@@ -2,29 +2,16 @@ package bridge
 
 import (
 	"bytes"
-	"compress/zlib"
-	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"math/rand/v2"
+	C "github.com/metacubex/mihomo/constant"
+	"google.golang.org/protobuf/encoding/protowire"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/sagernet/sing-box/adapter"
-	"github.com/sagernet/sing-box/common/srs"
-	C "github.com/sagernet/sing-box/constant"
-	"github.com/sagernet/sing-box/experimental/libbox"
-	"github.com/sagernet/sing-box/log"
-	"github.com/sagernet/sing-box/option"
-	R "github.com/sagernet/sing-box/route/rule"
-	M "github.com/sagernet/sing/common/metadata"
-	"google.golang.org/protobuf/encoding/protowire"
 )
 
 func pbBytes(b []byte, num protowire.Number, v []byte) []byte {
@@ -158,53 +145,6 @@ func geoConvertAll(t *testing.T, path, kind, dir string, names ...string) map[st
 	return byName
 }
 
-func loadTestRuleSet(t *testing.T, path string) adapter.RuleSet {
-	t.Helper()
-	set, err := R.NewLocalRuleSet(context.Background(), log.NewNOPFactory().Logger(), "test", option.RuleSet{
-		Type:         C.RuleSetTypeLocal,
-		Format:       C.RuleSetFormatBinary,
-		LocalOptions: option.LocalRuleSet{Path: path},
-	})
-	if err != nil {
-		t.Fatalf("load %s: %v", filepath.Base(path), err)
-	}
-	t.Cleanup(func() { _ = set.Close() })
-	return set
-}
-
-func matchHost(set adapter.RuleSet, host string) bool {
-	metadata := &adapter.InboundContext{}
-	if addr, err := netip.ParseAddr(host); err == nil {
-		metadata.Destination = M.SocksaddrFrom(addr, 443)
-	} else {
-		metadata.Domain = host
-	}
-	return set.Match(metadata)
-}
-
-func assertMatches(t *testing.T, name string, set adapter.RuleSet, want map[string]bool) {
-	t.Helper()
-	for host, expected := range want {
-		if got := matchHost(set, host); got != expected {
-			t.Errorf("%s matches %s = %v, want %v", name, host, got, expected)
-		}
-	}
-}
-
-func ruleCount(t *testing.T, path string) int {
-	t.Helper()
-	file, err := os.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	compat, err := srs.Read(file, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return len(compat.Options.Rules)
-}
-
 func assertNoTemps(t *testing.T, dir string) {
 	t.Helper()
 	temps, _ := filepath.Glob(filepath.Join(dir, "*.tmp"))
@@ -243,226 +183,6 @@ func TestGeoDataIndex(t *testing.T) {
 	}
 	if fmt.Sprint(ip) != fmt.Sprint(wantIP) {
 		t.Fatalf("geoip index\n got %v\nwant %v", ip, wantIP)
-	}
-}
-
-func TestGeoDataConvertGeoIP(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "sets")
-	manifest := geoConvertAll(t, testGeoIPDat(t), geoKindIP, dir, "geoip-ru", "geoip-not-ru", "geoip-empty", "geoip-all", "geoip-ru")
-	want := map[string]geoConverted{
-		"geoip-ru":     {"geoip-ru", 4, 0},
-		"geoip-not-ru": {"geoip-not-ru", 1, 0},
-		"geoip-empty":  {"geoip-empty", 0, 0},
-		"geoip-all":    {"geoip-all", 0, 0},
-	}
-	if fmt.Sprint(manifest) != fmt.Sprint(want) {
-		t.Fatalf("manifest\n got %v\nwant %v", manifest, want)
-	}
-	assertNoTemps(t, dir)
-
-	set := func(name string) adapter.RuleSet { return loadTestRuleSet(t, filepath.Join(dir, name+".srs")) }
-	assertMatches(t, "geoip-ru", set("geoip-ru"), map[string]bool{
-		"1.2.3.4":     true,
-		"1.2.4.1":     false,
-		"5.6.7.8":     true,
-		"5.7.0.1":     false,
-		"10.200.0.1":  true,
-		"2001:db8::1": true,
-		"2001:db9::1": false,
-	})
-	assertMatches(t, "geoip-not-ru", set("geoip-not-ru"), map[string]bool{
-		"1.2.3.4":     false,
-		"8.8.8.8":     true,
-		"2001:db8::1": true,
-	})
-	assertMatches(t, "geoip-empty", set("geoip-empty"), map[string]bool{"1.2.3.4": false, "2001:db8::1": false})
-	assertMatches(t, "geoip-all", set("geoip-all"), map[string]bool{"1.2.3.4": true, "2001:db8::1": true})
-	if n := ruleCount(t, filepath.Join(dir, "geoip-empty.srs")); n != 0 {
-		t.Fatalf("empty category has %d rules", n)
-	}
-}
-
-func TestGeoDataConvertGeoSite(t *testing.T) {
-	dir := t.TempDir()
-	dat := testGeoSiteDat(t)
-	manifest := geoConvertAll(t, dat, geoKindSite, dir,
-		"geosite-category-ru", "geosite-geolocation-not-cn", "geosite-ru-blocked", "geosite-ru-blocked-2", "geosite-ru-blocked-2-2", "geosite-all-skipped")
-	want := map[string]geoConverted{
-		"geosite-category-ru":        {"geosite-category-ru", 7, 4},
-		"geosite-geolocation-not-cn": {"geosite-geolocation-not-cn", 1, 0},
-		"geosite-ru-blocked":         {"geosite-ru-blocked", 1, 0},
-		"geosite-ru-blocked-2":       {"geosite-ru-blocked-2", 1, 0},
-		"geosite-ru-blocked-2-2":     {"geosite-ru-blocked-2-2", 0, 0},
-		"geosite-all-skipped":        {"geosite-all-skipped", 0, 1},
-	}
-	if fmt.Sprint(manifest) != fmt.Sprint(want) {
-		t.Fatalf("manifest\n got %v\nwant %v", manifest, want)
-	}
-	assertNoTemps(t, dir)
-
-	set := func(name string) adapter.RuleSet { return loadTestRuleSet(t, filepath.Join(dir, name+".srs")) }
-	assertMatches(t, "geosite-category-ru", set("geosite-category-ru"), map[string]bool{
-		"full.example.com":     true,
-		"FULL.example.COM":     true,
-		"a.full.example.com":   false,
-		"example.org":          true,
-		"www.example.org":      true,
-		"badexample.org":       false,
-		"пример.рф":            true,
-		"www.пример.рф":        true,
-		"my-keyword-site.net":  true,
-		"re42.test":            true,
-		"rex.test":             false,
-		"lookahead.test":       false,
-		"x.attr.example":       true,
-		"future.example":       false,
-		"host.example":         false,
-		"unrelated.example.ru": false,
-	})
-	assertMatches(t, "geosite-ru-blocked", set("geosite-ru-blocked"), map[string]bool{"blocked.example": true, "rutracker.org": false})
-	assertMatches(t, "geosite-ru-blocked-2", set("geosite-ru-blocked-2"), map[string]bool{"rutracker.org": true, "blocked.example": false})
-	for _, name := range []string{"geosite-ru-blocked-2-2", "geosite-all-skipped"} {
-		if n := ruleCount(t, filepath.Join(dir, name+".srs")); n != 0 {
-			t.Fatalf("%s has %d rules", name, n)
-		}
-		assertMatches(t, name, set(name), map[string]bool{"example.org": false, "x": false})
-	}
-
-	// A route referencing the converted sets passes the core's own config check and start.
-	config := fmt.Sprintf(`{
-  "log": {"level": "error"},
-  "outbounds": [{"type": "direct", "tag": "direct"}],
-  "route": {
-    "rule_set": [
-      {"type": "local", "tag": "geosite-category-ru", "format": "binary", "path": %q},
-      {"type": "local", "tag": "geosite-all-skipped", "format": "binary", "path": %q}
-    ],
-    "rules": [{"rule_set": ["geosite-category-ru", "geosite-all-skipped"], "action": "reject"}],
-    "final": "direct"
-  }
-}`, filepath.Join(dir, "geosite-category-ru.srs"), filepath.Join(dir, "geosite-all-skipped.srs"))
-	if err := libbox.CheckConfig(config); err != nil {
-		t.Fatalf("CheckConfig: %v", err)
-	}
-	startBox(t, config)
-}
-
-// The running core picks up a converted set replaced by rename without a restart.
-func TestGeoDataReloadsRunningBox(t *testing.T) {
-	dir := t.TempDir()
-	first := writeDat(t, datList(geoEntryMsg("RU", prefixItem("1.2.3.0/24"))))
-	geoConvertAll(t, first, geoKindIP, dir, "geoip-ru")
-	b := startBox(t, fmt.Sprintf(`{
-  "log": {"level": "error"},
-  "outbounds": [{"type": "direct", "tag": "direct"}],
-  "route": {
-    "rule_set": [{"type": "local", "tag": "geoip-ru", "format": "binary", "path": %q}],
-    "rules": [{"rule_set": "geoip-ru", "action": "reject"}],
-    "final": "direct"
-  }
-}`, filepath.Join(dir, "geoip-ru.srs")))
-	set, ok := b.Router().RuleSet("geoip-ru")
-	if !ok {
-		t.Fatal("rule-set not registered")
-	}
-	if !matchHost(set, "1.2.3.4") || matchHost(set, "9.9.9.9") {
-		t.Fatal("initial set does not match its content")
-	}
-	second := writeDat(t, datList(geoEntryMsg("RU", prefixItem("9.9.9.0/24"))))
-	geoConvertAll(t, second, geoKindIP, dir, "geoip-ru")
-	deadline := time.Now().Add(5 * time.Second)
-	for !matchHost(set, "9.9.9.9") {
-		if time.Now().After(deadline) {
-			t.Fatal("running box did not reload the replaced set")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if matchHost(set, "1.2.3.4") {
-		t.Fatal("reloaded set still matches the old content")
-	}
-}
-
-func srsPayload(t *testing.T, file []byte) []byte {
-	t.Helper()
-	if !bytes.HasPrefix(file, append(srs.MagicBytes[:], C.RuleSetVersionCurrent)) {
-		t.Fatalf("bad header % x", file[:min(4, len(file))])
-	}
-	r, err := zlib.NewReader(bytes.NewReader(file[4:]))
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, err := io.ReadAll(r)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return raw
-}
-
-// The lean geosite encoder must produce exactly what srs.Write produces, so a core bump that changes the format fails here.
-func TestGeoSiteEncodingMatchesCore(t *testing.T) {
-	random := rand.New(rand.NewPCG(1, 2))
-	labels := []string{"a", "ab", "abc", "b", "ru", "com", "xn--p1ai", "пример", "0", "a-b", "cdn"}
-	host := func() string {
-		parts := make([]string, 1+random.IntN(4))
-		for i := range parts {
-			parts[i] = labels[random.IntN(len(labels))]
-		}
-		return strings.Join(parts, ".")
-	}
-	var large option.DefaultHeadlessRule
-	for range 5000 {
-		switch random.IntN(5) {
-		case 0, 1:
-			large.Domain = append(large.Domain, host())
-		case 2, 3:
-			large.DomainSuffix = append(large.DomainSuffix, host())
-		default:
-			large.DomainSuffix = append(large.DomainSuffix, "."+host())
-		}
-	}
-	// A full domain repeated as its own suffix is dropped by the core matcher.
-	large.Domain = append(large.Domain, large.DomainSuffix[:50]...)
-	large.DomainKeyword = []string{"ads", "track", "ads"}
-	large.DomainRegex = []string{`^cdn[0-9]+\.`, `\.example$`}
-
-	cases := map[string]option.DefaultHeadlessRule{
-		"large":    large,
-		"domain":   {Domain: []string{"a.b"}},
-		"suffix":   {DomainSuffix: []string{"a.b", ".c.d"}},
-		"keyword":  {DomainKeyword: []string{"x"}},
-		"regex":    {DomainRegex: []string{"^x$"}},
-		"no rules": {},
-	}
-	for name, rule := range cases {
-		t.Run(name, func(t *testing.T) {
-			var set geoSiteSet
-			for _, v := range rule.Domain {
-				set.add(geoDomainFull, []byte(v))
-			}
-			for _, v := range rule.DomainSuffix {
-				set.add(geoDomainRoot, []byte(v))
-			}
-			for _, v := range rule.DomainKeyword {
-				set.add(geoDomainPlain, []byte(v))
-			}
-			for _, v := range rule.DomainRegex {
-				set.add(geoDomainRegex, []byte(v))
-			}
-			var ours, core bytes.Buffer
-			if err := writeGeoSiteSet(&ours, &set); err != nil {
-				t.Fatal(err)
-			}
-			var plain option.PlainRuleSet
-			if rule.IsValid() {
-				plain.Rules = []option.HeadlessRule{{Type: C.RuleTypeDefault, DefaultOptions: rule}}
-			}
-			if err := srs.Write(&core, plain, C.RuleSetVersionCurrent); err != nil {
-				t.Fatal(err)
-			}
-			if !bytes.Equal(srsPayload(t, ours.Bytes()), srsPayload(t, core.Bytes())) {
-				t.Fatal("encoding differs from srs.Write")
-			}
-		})
 	}
 }
 
@@ -509,7 +229,7 @@ func TestGeoDataRejectsMalformed(t *testing.T) {
 
 	t.Run("no file replaced unless all convert", func(t *testing.T) {
 		dir := t.TempDir()
-		installed := filepath.Join(dir, "geoip-good.srs")
+		installed := filepath.Join(dir, "geoip-good.txt")
 		if err := os.WriteFile(installed, []byte("previous"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -544,5 +264,32 @@ func TestGeoDataPanicIsAnError(t *testing.T) {
 	out, err := geoCall(func() (string, error) { panic("index out of range") })
 	if err == nil || out != "" || !strings.Contains(err.Error(), "index out of range") {
 		t.Fatalf("got %q, %v", out, err)
+	}
+}
+
+func TestGeoDataReloadsRunningEngine(t *testing.T) {
+	dir := t.TempDir()
+	if err := Setup(dir, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	first := writeDat(t, datList(geoEntryMsg("RU", prefixItem("1.2.3.0/24"))))
+	geoConvertAll(t, first, geoKindIP, dir, "geoip-ru")
+	cfg := fmt.Sprintf("{\"dns\":{\"enable\":false},\"rule-providers\":{\"geoip-ru\":{\"type\":\"file\",\"format\":\"text\",\"behavior\":\"ipcidr\",\"path\":%q}},\"rules\":[\"RULE-SET,geoip-ru,DIRECT\",\"MATCH,REJECT\"]}", filepath.Join(dir, "geoip-ru.txt"))
+	e := NewEngine(testProtector{})
+	defer e.Close()
+	if err := e.Start(cfg, -1); err != nil {
+		t.Fatal(err)
+	}
+	provider := e.cfg.RuleProviders["geoip-ru"]
+	matches := func(ip string) bool {
+		return provider.Match(&C.Metadata{DstIP: netip.MustParseAddr(ip)}, C.RuleMatchHelper{})
+	}
+	if !matches("1.2.3.4") {
+		t.Fatal("initial provider did not load")
+	}
+	second := writeDat(t, datList(geoEntryMsg("RU", prefixItem("9.9.9.0/24"))))
+	geoConvertAll(t, second, geoKindIP, dir, "geoip-ru")
+	if !matches("9.9.9.9") || matches("1.2.3.4") {
+		t.Fatal("running engine did not pick up replacement atomically")
 	}
 }

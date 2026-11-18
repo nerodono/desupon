@@ -17,7 +17,8 @@ class CoreLogLevelTest {
 
     @Test
     fun outOfRangeClamps() {
-        assertEquals(CoreLogLevel.PANIC, CoreLogLevel.fromCore(-1))
+        assertEquals(CoreLogLevel.OFF, CoreLogLevel.fromCore(-1))
+        assertEquals(CoreLogLevel.PANIC, CoreLogLevel.fromCore(-2))
         assertEquals(CoreLogLevel.TRACE, CoreLogLevel.fromCore(42))
     }
 

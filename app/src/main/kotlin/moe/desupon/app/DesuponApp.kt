@@ -19,7 +19,6 @@ open class DesuponApp : Application() {
             androidContext(this@DesuponApp)
             modules(dataModule, platformModule, serviceModule, homeModule, subscriptionsModule, settingsModule, appModule)
         }.koin
-        // Starts recording now, so the viewer has the whole run.
         koin.get<CoreLogBuffer>()
         val lifecycle = ProcessLifecycleOwner.get().lifecycle
         lifecycle.addObserver(koin.get<SubscriptionAutoUpdate>())

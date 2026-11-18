@@ -1,185 +1,174 @@
 {
-  "log": {
-    "level": "error"
+  "mode": "rule",
+  "log-level": "silent",
+  "ipv6": true,
+  "port": 0,
+  "socks-port": 0,
+  "mixed-port": 0,
+  "redir-port": 0,
+  "tproxy-port": 0,
+  "allow-lan": false,
+  "find-process-mode": "always",
+  "profile": {
+    "store-selected": false,
+    "store-fake-ip": false
   },
   "dns": {
-    "servers": [
-      {
-        "type": "local",
-        "tag": "local"
-      }
-    ]
+    "enable": true,
+    "ipv6": true,
+    "enhanced-mode": "redir-host",
+    "use-hosts": false,
+    "use-system-hosts": false,
+    "default-nameserver": [
+      "system"
+    ],
+    "proxy-server-nameserver": [
+      "system"
+    ],
+    "direct-nameserver": [
+      "system"
+    ],
+    "nameserver": [
+      "system"
+    ],
+    "fake-ip-range": "198.19.250.1/30"
   },
-  "outbounds": [
+  "proxies": [
     {
+      "name": "n-ca8802566536db73",
       "type": "vless",
-      "tag": "n-ca8802566536db73",
       "server": "de-exit.example.com",
-      "server_port": 443,
+      "port": 443,
+      "dialer-proxy": "n-ca8802566536db73-1",
+      "ip-version": "ipv4-prefer",
+      "udp": true,
+      "tls": true,
+      "servername": "www.example.org",
+      "client-fingerprint": "chrome",
+      "reality-opts": {
+        "public-key": "c3ludGhldGljLXhyYXktcmVhbGl0eS1rZXktMDAwMDE",
+        "short-id": "a1",
+        "support-x25519mlkem768": true
+      },
       "uuid": "00000000-0000-4000-8000-0000000000a1",
-      "flow": "xtls-rprx-vision",
-      "tls": {
-        "enabled": true,
-        "server_name": "www.example.org",
-        "utls": {
-          "enabled": true,
-          "fingerprint": "chrome"
-        },
-        "reality": {
-          "enabled": true,
-          "public_key": "c3ludGhldGljLXhyYXktcmVhbGl0eS1rZXktMDAwMDE",
-          "short_id": "a1",
-          "support_x25519mlkem768": true
-        }
-      },
-      "detour": "n-ca8802566536db73-1"
+      "flow": "xtls-rprx-vision"
     },
     {
+      "name": "n-ca8802566536db73-1",
       "type": "trojan",
-      "tag": "n-ca8802566536db73-1",
       "server": "ru-entry.example.com",
-      "server_port": 443,
-      "password": "synthetic-sb-entry",
-      "tls": {
-        "enabled": true,
-        "server_name": "ru-entry.example.com"
-      },
-      "domain_resolver": {
-        "server": "local",
-        "strategy": "prefer_ipv4"
-      }
+      "port": 443,
+      "ip-version": "ipv4-prefer",
+      "udp": true,
+      "sni": "ru-entry.example.com",
+      "password": "synthetic-sb-entry"
     },
     {
+      "name": "n-65702917e26baf6d",
       "type": "trojan",
-      "tag": "n-65702917e26baf6d",
       "server": "ru-entry.example.com",
-      "server_port": 443,
-      "password": "synthetic-sb-entry",
-      "tls": {
-        "enabled": true,
-        "server_name": "ru-entry.example.com"
-      },
-      "domain_resolver": {
-        "server": "local",
-        "strategy": "prefer_ipv4"
-      }
+      "port": 443,
+      "ip-version": "ipv4-prefer",
+      "udp": true,
+      "sni": "ru-entry.example.com",
+      "password": "synthetic-sb-entry"
     },
     {
-      "type": "shadowsocks",
-      "tag": "n-4134e75c76c41b96",
+      "name": "n-4134e75c76c41b96",
+      "type": "ss",
       "server": "fi.example.com",
-      "server_port": 8388,
-      "method": "aes-128-gcm",
-      "password": "synthetic-sb-fi",
-      "domain_resolver": {
-        "server": "local",
-        "strategy": "prefer_ipv4"
-      }
+      "port": 8388,
+      "ip-version": "ipv4-prefer",
+      "udp": true,
+      "cipher": "aes-128-gcm",
+      "password": "synthetic-sb-fi"
     },
     {
+      "name": "n-0ebd1a8db19abf7b",
       "type": "trojan",
-      "tag": "n-0ebd1a8db19abf7b",
       "server": "se.example.com",
-      "server_port": 443,
-      "password": "synthetic-sb-se",
-      "tls": {
-        "enabled": true,
-        "server_name": "se.example.com"
-      },
-      "detour": "n-0ebd1a8db19abf7b-1"
+      "port": 443,
+      "dialer-proxy": "n-0ebd1a8db19abf7b-1",
+      "ip-version": "ipv4-prefer",
+      "udp": true,
+      "sni": "se.example.com",
+      "password": "synthetic-sb-se"
     },
     {
+      "name": "n-0ebd1a8db19abf7b-1",
+      "type": "wireguard",
+      "ip-version": "ipv4-prefer",
+      "udp": true,
+      "private-key": "c3ludGhldGljLWNoYWluLXdnLXByaXZhdGUta2V5MDE=",
+      "mtu": 1280,
+      "ip": "10.77.0.2",
+      "peers": [
+        {
+          "server": "203.0.113.77",
+          "port": 51820,
+          "public-key": "c3ludGhldGljLWNoYWluLXdnLXB1YmxpYy1rZXktMDE=",
+          "allowed-ips": [
+            "0.0.0.0/0"
+          ]
+        }
+      ],
+      "ip-stack": {
+        "mode": "gvisor"
+      }
+    },
+    {
+      "name": "n-5c2dc503b6d7a707",
+      "type": "wireguard",
+      "ip-version": "ipv4-prefer",
+      "udp": true,
+      "private-key": "c3ludGhldGljLWNoYWluLXdnLXByaXZhdGUta2V5MDE=",
+      "mtu": 1280,
+      "ip": "10.77.0.2",
+      "peers": [
+        {
+          "server": "203.0.113.77",
+          "port": 51820,
+          "public-key": "c3ludGhldGljLWNoYWluLXdnLXB1YmxpYy1rZXktMDE=",
+          "allowed-ips": [
+            "0.0.0.0/0"
+          ]
+        }
+      ],
+      "ip-stack": {
+        "mode": "gvisor"
+      }
+    },
+    {
+      "name": "n-750010332fc385fb",
+      "type": "wireguard",
+      "dialer-proxy": "n-750010332fc385fb-1",
+      "ip-version": "ipv4-prefer",
+      "udp": true,
+      "private-key": "c3ludGhldGljLWNoYWluLXdnLXByaXZhdGUta2V5MDE=",
+      "ip": "10.78.0.2",
+      "peers": [
+        {
+          "server": "jp-wg.example.com",
+          "port": 51820,
+          "public-key": "c3ludGhldGljLWNoYWluLXdnLXB1YmxpYy1rZXktMDE=",
+          "allowed-ips": [
+            "0.0.0.0/0"
+          ]
+        }
+      ],
+      "ip-stack": {
+        "mode": "gvisor"
+      }
+    },
+    {
+      "name": "n-750010332fc385fb-1",
       "type": "trojan",
-      "tag": "n-750010332fc385fb-1",
       "server": "ru-entry.example.com",
-      "server_port": 443,
-      "password": "synthetic-sb-entry",
-      "tls": {
-        "enabled": true,
-        "server_name": "ru-entry.example.com"
-      },
-      "domain_resolver": {
-        "server": "local",
-        "strategy": "prefer_ipv4"
-      }
+      "port": 443,
+      "ip-version": "ipv4-prefer",
+      "udp": true,
+      "sni": "ru-entry.example.com",
+      "password": "synthetic-sb-entry"
     }
-  ],
-  "endpoints": [
-    {
-      "type": "wireguard",
-      "tag": "n-0ebd1a8db19abf7b-1",
-      "mtu": 1280,
-      "address": [
-        "10.77.0.2/32"
-      ],
-      "private_key": "c3ludGhldGljLWNoYWluLXdnLXByaXZhdGUta2V5MDE=",
-      "peers": [
-        {
-          "address": "203.0.113.77",
-          "port": 51820,
-          "public_key": "c3ludGhldGljLWNoYWluLXdnLXB1YmxpYy1rZXktMDE=",
-          "allowed_ips": [
-            "0.0.0.0/0"
-          ]
-        }
-      ],
-      "domain_resolver": {
-        "server": "local",
-        "strategy": "prefer_ipv4"
-      }
-    },
-    {
-      "type": "wireguard",
-      "tag": "n-5c2dc503b6d7a707",
-      "mtu": 1280,
-      "address": [
-        "10.77.0.2/32"
-      ],
-      "private_key": "c3ludGhldGljLWNoYWluLXdnLXByaXZhdGUta2V5MDE=",
-      "peers": [
-        {
-          "address": "203.0.113.77",
-          "port": 51820,
-          "public_key": "c3ludGhldGljLWNoYWluLXdnLXB1YmxpYy1rZXktMDE=",
-          "allowed_ips": [
-            "0.0.0.0/0"
-          ]
-        }
-      ],
-      "domain_resolver": {
-        "server": "local",
-        "strategy": "prefer_ipv4"
-      }
-    },
-    {
-      "type": "wireguard",
-      "tag": "n-750010332fc385fb",
-      "address": [
-        "10.78.0.2/32"
-      ],
-      "private_key": "c3ludGhldGljLWNoYWluLXdnLXByaXZhdGUta2V5MDE=",
-      "peers": [
-        {
-          "address": "jp-wg.example.com",
-          "port": 51820,
-          "public_key": "c3ludGhldGljLWNoYWluLXdnLXB1YmxpYy1rZXktMDE=",
-          "allowed_ips": [
-            "0.0.0.0/0"
-          ]
-        }
-      ],
-      "detour": "n-750010332fc385fb-1",
-      "domain_resolver": {
-        "server": "local",
-        "strategy": "prefer_ipv4"
-      }
-    }
-  ],
-  "route": {
-    "auto_detect_interface": true,
-    "default_domain_resolver": {
-      "server": "local",
-      "strategy": "prefer_ipv4"
-    }
-  }
+  ]
 }

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
@@ -43,17 +44,18 @@ import org.koin.compose.koinInject
 enum class TopDestination(val route: String, @StringRes val label: Int) {
     HOME("home", R.string.nav_home),
     SUBSCRIPTIONS("subscriptions", R.string.nav_subscriptions),
+    LOGS("logs", R.string.nav_logs),
     SETTINGS("settings", R.string.nav_settings),
 }
 
 private const val ROUTE_SPLIT = "settings/split"
 private const val ROUTE_CONFIG = "settings/config"
-private const val ROUTE_LOGS = "settings/logs"
 
 private val TopDestination.icon: ImageVector
     get() = when (this) {
         TopDestination.HOME -> DesuponGlyphs.Sprout
         TopDestination.SUBSCRIPTIONS -> DesuponGlyphs.WateringCan
+        TopDestination.LOGS -> Icons.AutoMirrored.Filled.List
         TopDestination.SETTINGS -> Icons.Filled.Settings
     }
 
@@ -111,19 +113,20 @@ fun DesuponNav(requests: Flow<TopDestination>) {
             composable(TopDestination.SUBSCRIPTIONS.route) {
                 SubscriptionsScreen(Modifier.fillMaxSize())
             }
+            composable(TopDestination.LOGS.route) {
+                CoreLogScreen(modifier = Modifier.fillMaxSize())
+            }
             composable(TopDestination.SETTINGS.route) {
                 Scaffold(contentWindowInsets = WindowInsets.safeDrawing) { padding ->
                     SettingsScreen(
                         onOpenSplitTunnel = { nav.navigate(ROUTE_SPLIT) },
                         onOpenConfig = { nav.navigate(ROUTE_CONFIG) },
-                        onOpenLogs = { nav.navigate(ROUTE_LOGS) },
                         contentPadding = padding,
                     )
                 }
             }
             composable(ROUTE_SPLIT) { SplitTunnelScreen(onBack = { nav.popBackStack() }) }
             composable(ROUTE_CONFIG) { ConfigScreen(onBack = { nav.popBackStack() }) }
-            composable(ROUTE_LOGS) { CoreLogScreen(onBack = { nav.popBackStack() }) }
         }
     }
 }

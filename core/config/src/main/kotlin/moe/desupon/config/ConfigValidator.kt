@@ -5,208 +5,143 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import java.util.Locale
 
-/** Stealth and core-compatibility invariants; messages name locations and fields, never values. */
+/** Listener, routing, and reference invariants; error messages never contain untrusted field values. */
 internal object ConfigValidator {
-    private val GROUP_TYPES = setOf("selector", "urltest", "fallback")
-    private val BUILTIN_TYPES = setOf("direct", "block", "dns")
-    private val FORBIDDEN_EXPERIMENTAL = listOf("clash_api", "v2ray_api", "debug")
-    private val PER_APP_KEYS = listOf("include_package", "exclude_package")
-    private val SAFE_TAG = Regex("n-[0-9a-f]{16}(-[1-9])?")
-    private val HOP_TAG = Regex("n-[0-9a-f]{16}-[1-9]")
-    private val SAFE_TYPE = Regex("[a-z0-9_-]{1,24}")
-    private val FIXED_TAGS = setOf(
-        ConfigGenerator.TAG_PROXY,
-        ConfigGenerator.TAG_DIRECT,
-        ConfigGenerator.TAG_TUN,
-        ConfigGenerator.TAG_BLOCK,
-    )
+    private val HOP = Regex("n-[0-9a-f]{16}-[1-9]")
+    private val NODE = Regex("n-[0-9a-f]{16}(-[1-9])?")
+    private val KEY32 = Regex("[A-Za-z0-9+/]{43}=")
+    private val KEY16 = Regex("[A-Za-z0-9+/]{22}==")
+    private val UUID = Regex("[0-9a-fA-F]{8}(-?)[0-9a-fA-F]{4}\\1[0-9a-fA-F]{4}\\1[0-9a-fA-F]{4}\\1[0-9a-fA-F]{12}")
 
     fun validate(json: String, kind: ConfigKind?): List<String> {
         val root = parseObject(json) ?: return listOf("config is not a JSON object")
-        val k = kind ?: if (root.array("inbounds").isNotEmpty()) ConfigKind.MAIN else ConfigKind.PROBE
-        val out = mutableListOf<String>()
-        if (root.containsKey("services")) out += "services section present"
-        if (root.obj("log")?.containsKey("output") == true) out += "log.output set"
-        checkExperimental(root, k, out)
-        checkInbounds(root, k, out)
-        val outboundTags = checkNodes(root, out)
-        val dnsTags = checkDns(root, outboundTags, out)
-        checkRoute(root, k, outboundTags, dnsTags, out)
-        return out
-    }
-
-    private fun checkExperimental(root: JsonObject, kind: ConfigKind, out: MutableList<String>) {
-        val experimental = root.obj("experimental")
-        if (kind == ConfigKind.PROBE) {
-            if (experimental != null) out += "experimental section in probe config"
-            return
+        val k = kind ?: if (root.obj("tun")?.bool("enable") == true) ConfigKind.MAIN else ConfigKind.PROBE
+        val errors = mutableListOf<String>()
+        for (key in listOf("port", "socks-port", "mixed-port", "redir-port", "tproxy-port")) {
+            if (root.int(key) != 0) errors += "$key must be explicitly disabled"
         }
-        FORBIDDEN_EXPERIMENTAL.filter { experimental?.containsKey(it) == true }.forEach { out += "experimental.$it present" }
-        if (experimental?.obj("cache_file")?.bool("enabled") != true) out += "cache_file not enabled"
-    }
-
-    private fun checkInbounds(root: JsonObject, kind: ConfigKind, out: MutableList<String>) {
-        val inbounds = root.array("inbounds")
-        if (kind == ConfigKind.PROBE) {
-            if (root.containsKey("inbounds")) out += "inbounds in probe config"
-            return
+        for (key in listOf("external-controller", "external-controller-tls", "external-controller-unix", "external-controller-pipe", "external-doh-server", "listeners", "tunnels", "proxy-providers", "inbounds", "outbounds", "endpoints", "services")) {
+            if (root.containsKey(key)) errors += "$key is forbidden"
         }
-        val tun = inbounds.singleOrNull() as? JsonObject
-        if (tun == null || tun.string("type") != "tun") {
-            out += "the only inbound must be tun"
-            return
-        }
-        if (tun.string("stack") != "gvisor") out += "tun stack must be gvisor"
-        val mtu = tun.int("mtu")
-        if (mtu == null) {
-            out += "tun mtu not explicit"
-        } else if (mtu !in ConfigGenerator.MIN_MTU..ConfigGenerator.MAX_MTU) {
-            out += "tun mtu out of range"
-        }
-        if (tun.bool("auto_route") != true) out += "tun auto_route not enabled"
-        PER_APP_KEYS.filter { tun.containsKey(it) }.forEach { out += "tun $it set: per-app split goes through OverrideOptions" }
-        if (tun.obj("platform")?.containsKey("http_proxy") == true) out += "tun platform http_proxy set"
-        if (tun.containsKey("listen") || tun.containsKey("listen_port")) out += "tun listen set"
-        val addresses = stringList(tun["address"])
-        if (addresses.isEmpty()) out += "tun address missing"
-        if (addresses.any(::isDocumentedDefault)) out += "tun uses the documented default address"
-    }
-
-    private fun isDocumentedDefault(prefix: String): Boolean {
-        val addr = prefix.substringBefore('/').lowercase(Locale.ROOT)
-        if (addr.startsWith("fdfe:dcba:9876::")) return true
-        if (!addr.startsWith("172.19.0.")) return false
-        return (addr.substringAfterLast('.').toIntOrNull() ?: return false) in 0..3
-    }
-
-    /** Returns every outbound and endpoint tag. */
-    private fun checkNodes(root: JsonObject, out: MutableList<String>): Set<String> {
-        val tags = mutableSetOf<String>()
-        for ((section, endpoint) in listOf("outbounds" to false, "endpoints" to true)) {
-            root.array(section).forEachIndexed { i, element ->
-                val obj = element as? JsonObject
-                val where = "$section[$i]"
-                if (obj == null) {
-                    out += "$where is not an object"
-                    return@forEachIndexed
-                }
-                val label = "$where (${label(obj)})"
-                val tag = obj.string("tag")
-                if (tag.isNullOrEmpty()) out += "$label has no tag" else if (!tags.add(tag)) out += "$label duplicate tag"
-                val type = obj.string("type")
-                if (!endpoint && (type in GROUP_TYPES || type in BUILTIN_TYPES)) return@forEachIndexed
-                NodeRules.violations(obj, endpoint).forEach { out += "$label: $it" }
-            }
-        }
-        for (section in listOf("outbounds", "endpoints")) {
-            root.array(section).filterIsInstance<JsonObject>().forEachIndexed { i, obj ->
-                val label = "$section[$i] (${label(obj)})"
-                if (obj.string("type") in GROUP_TYPES && stringList(obj["outbounds"]).any { it !in tags }) {
-                    out += "$label references an unknown outbound"
-                }
-                if (obj.string("type") in GROUP_TYPES && stringList(obj["outbounds"]).any(HOP_TAG::matches)) {
-                    out += "$label lists a chain hop"
-                }
-                obj.string("detour")?.let { if (it !in tags) out += "$label detour references an unknown outbound" }
-            }
-        }
-        val byTag = listOf("outbounds", "endpoints").flatMap { root.array(it).filterIsInstance<JsonObject>() }
-            .filter { it.string("tag") != null }.associateBy { it.string("tag")!! }
-        for ((start, obj) in byTag) {
-            val seen = mutableSetOf(start)
-            var next = obj.string("detour")
-            while (next != null && seen.add(next)) next = byTag[next]?.string("detour")
-            if (next != null) out += "detour chain from ${label(obj)} loops"
-        }
-        return tags
-    }
-
-    /** Returns every DNS server tag. */
-    private fun checkDns(root: JsonObject, outboundTags: Set<String>, out: MutableList<String>): Set<String> {
+        if (root.obj("tuic-server")?.bool("enable") == true || root.obj("ntp")?.bool("enable") == true) errors += "extra service enabled"
+        if (root.bool("allow-lan") != false) errors += "allow-lan must be disabled"
+        if (root.string("mode") != "rule") errors += "mode must be rule"
+        if (root.string("log-level") != "silent") errors += "config logging must be silent; the app controls runtime verbosity"
+        val profile = root.obj("profile")
+        if (profile?.bool("store-selected") != false || profile.bool("store-fake-ip") != false) errors += "profile persistence must be disabled"
         val dns = root.obj("dns")
-        val servers = dns?.array("servers").orEmpty()
-        val tags = mutableSetOf<String>()
-        servers.forEachIndexed { i, element ->
-            val server = element as? JsonObject
-            if (server == null || server.string("type").isNullOrEmpty() || server.containsKey("address")) {
-                out += "dns.servers[$i] uses the legacy format"
-                return@forEachIndexed
+        if (dns == null || dns.bool("enable") != true) errors += "DNS must be enabled"
+        if (dns?.containsKey("listen") == true) errors += "DNS listener is forbidden"
+        if (dns?.array("nameserver").isNullOrEmpty()) errors += "DNS nameserver missing"
+        if (dns?.array("proxy-server-nameserver").isNullOrEmpty()) errors += "proxy DNS missing"
+        if (dns?.array("default-nameserver").isNullOrEmpty()) errors += "bootstrap DNS missing"
+        if (root.bool("ipv6") == null || dns?.bool("ipv6") != root.bool("ipv6")) errors += "IPv6 policy is inconsistent"
+        checkTun(root, k, errors)
+        val names = mutableSetOf("DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE")
+        val proxies = root.array("proxies").mapIndexedNotNull { index, value ->
+            val proxy = value as? JsonObject
+            if (proxy == null) errors += "proxies[$index] is not an object"
+            else {
+                val name = proxy.string("name")
+                if (name == null || !NODE.matches(name)) errors += "proxies[$index] name is invalid"
+                if (name != null && !names.add(name)) errors += "proxies[$index] name is duplicated"
+                checkProxy(proxy).forEach { errors += "proxies[$index]: $it" }
             }
-            server.string("tag")?.let(tags::add)
-            server.string("detour")?.let { if (it !in outboundTags) out += "dns.servers[$i] detour references an unknown outbound" }
+            proxy
         }
-        dns?.array("rules")?.forEachIndexed { i, rule ->
-            val server = (rule as? JsonObject)?.string("server")
-            if (server != null && server !in tags) out += "dns.rules[$i] references an unknown server"
+        val groups = root.array("proxy-groups").filterIsInstance<JsonObject>()
+        for (group in groups) {
+            if (group.string("name") != ConfigGenerator.TAG_PROXY || group.string("type") != "select") errors += "unexpected proxy group"
+            group.string("name")?.let { if (!names.add(it)) errors += "duplicate proxy group" }
         }
-        dns?.string("final")?.let { if (it !in tags) out += "dns.final references an unknown server" }
-        val resolverRefs = buildList {
-            for (section in listOf("outbounds", "endpoints")) {
-                root.array(section).filterIsInstance<JsonObject>().forEach { add(resolverServer(it["domain_resolver"])) }
+        for (group in groups) {
+            val members = strings(group["proxies"])
+            if (members.isEmpty() || members.any { it !in names }) errors += "group references an unknown proxy"
+            if (members.any(HOP::matches)) errors += "group lists a chain hop"
+        }
+        val byName = proxies.associateBy { it.string("name") }
+        for (proxy in proxies) {
+            val seen = mutableSetOf(proxy.string("name"))
+            var next = proxy.string("dialer-proxy")
+            if (next != null && next !in names) errors += "dialer-proxy references an unknown proxy"
+            while (next != null && seen.add(next)) next = byName[next]?.string("dialer-proxy")
+            if (next != null) errors += "dialer-proxy chain loops"
+        }
+        val providers = root.obj("rule-providers").orEmpty()
+        for ((_, value) in providers) {
+            val provider = value as? JsonObject
+            if (provider == null || provider.string("type") !in setOf("file", "inline")) errors += "rule provider must be local"
+            if (provider?.string("behavior") !in setOf("classical", "ipcidr")) errors += "rule provider behavior is unsupported"
+            if (provider?.string("type") == "file" && (provider.string("format") != "text" || provider.string("path").isNullOrEmpty())) errors += "rule provider file is invalid"
+        }
+        val rules = strings(root["rules"])
+        for (rule in rules) {
+            val tokens = rule.split(',')
+            if (tokens.lastOrNull() !in names) errors += "rule references an unknown proxy"
+            if (tokens.firstOrNull() == "RULE-SET" && tokens.getOrNull(1) !in providers) errors += "rule references an unknown provider"
+        }
+        if (k == ConfigKind.PROBE) {
+            if (groups.isNotEmpty() || providers.isNotEmpty() || rules.isNotEmpty()) errors += "routing or shared state in probe config"
+        } else {
+            val placeholder = proxies.isEmpty() && groups.isEmpty()
+            if (placeholder) {
+                if (rules != listOf("MATCH,REJECT") || strings(dns?.get("nameserver")) != listOf("rcode://refused")) errors += "placeholder must reject all traffic and DNS"
+            } else {
+                if (rules.lastOrNull() != "MATCH,proxy") errors += "final rule must be proxy"
+                if (rules.firstOrNull()?.let { it.startsWith("PROCESS-NAME,") && it.endsWith(",proxy") } != true) errors += "rules must start with own package"
             }
-            add(resolverServer(root.obj("route")?.get("default_domain_resolver")))
-        }.filterNotNull()
-        if (resolverRefs.any { it !in tags }) out += "domain_resolver references an unknown DNS server"
-        return tags
+        }
+        dns?.obj("nameserver-policy")?.keys?.forEach {
+            if (it.startsWith("rule-set:") && it.substringAfter(':') !in providers) errors += "DNS references an unknown provider"
+        }
+        return errors
     }
 
-    private fun checkRoute(root: JsonObject, kind: ConfigKind, outboundTags: Set<String>, dnsTags: Set<String>, out: MutableList<String>) {
-        val route = root.obj("route")
-        if (route?.bool("auto_detect_interface") != true) out += "route.auto_detect_interface not enabled"
-        if (resolverServer(route?.get("default_domain_resolver")) == null) out += "route.default_domain_resolver missing"
-        route?.array("rule_set")?.forEachIndexed { i, element ->
-            val set = element as? JsonObject
-            if (set == null || set.string("type") !in setOf("local", "inline") || set.containsKey("url")) {
-                out += "route.rule_set[$i] is not local"
+    private fun checkTun(root: JsonObject, kind: ConfigKind, errors: MutableList<String>) {
+        val tun = root.obj("tun")
+        if (kind == ConfigKind.PROBE) {
+            if (tun != null) errors += "TUN in probe config"
+            return
+        }
+        if (tun == null || tun.bool("enable") != true) { errors += "TUN must be enabled"; return }
+        if (tun.string("stack") != "gvisor") errors += "TUN stack must be gvisor"
+        if (tun.int("mtu") == null) errors += "TUN mtu not explicit"
+        else if (tun.int("mtu") !in ConfigGenerator.MIN_MTU..ConfigGenerator.MAX_MTU) errors += "TUN mtu out of range"
+        if (tun.bool("auto-route") != false || tun.bool("auto-detect-interface") != false) errors += "Android must own TUN routes and interface selection"
+        for (key in listOf("include-package", "exclude-package", "file-descriptor")) if (tun.containsKey(key)) errors += "TUN $key must be supplied by Android"
+        if (strings(tun["inet4-address"]) != ConfigGenerator.TUN_ADDRESS.filterNot { ':' in it }) errors += "TUN IPv4 address is invalid"
+        val v6 = strings(tun["inet6-address"])
+        if (root.bool("ipv6") == true && v6 != ConfigGenerator.TUN_ADDRESS.filter { ':' in it } || root.bool("ipv6") == false && v6.isNotEmpty()) errors += "TUN IPv6 address is inconsistent"
+        if (strings(tun["dns-hijack"]) != listOf("any:53", "tcp://any:53")) errors += "TUN DNS hijack missing"
+    }
+
+    internal fun checkProxy(proxy: JsonObject): List<String> {
+        val errors = mutableListOf<String>()
+        val type = proxy.string("type")
+        if (type !in setOf("ss", "socks5", "http", "vless", "vmess", "trojan", "hysteria", "hysteria2", "tuic", "anytls", "wireguard")) errors += "unsupported proxy type"
+        if (type != "wireguard" && (proxy.string("server").isNullOrBlank() || proxy.int("port") !in 1..65535)) errors += "proxy server or port is invalid"
+        // Mihomo maps arbitrary VLESS/VMess user IDs to UUIDs, matching Xray's UUIDMap behavior.
+        if (type == "tuic" && proxy.string("uuid")?.let(UUID::matches) != true) errors += "uuid is invalid"
+        if (type in setOf("vmess", "vless") && proxy.string("uuid").isNullOrEmpty()) errors += "user ID is missing"
+        proxy.obj("reality-opts")?.let {
+            if (it.string("public-key")?.matches(Regex("[A-Za-z0-9_-]{43}")) != true) errors += "REALITY public key is invalid"
+            if (it.bool("support-x25519mlkem768") != true || proxy.string("client-fingerprint") != "chrome") errors += "REALITY fingerprint or key exchange is invalid"
+        }
+        if (type == "vless" && proxy.string("flow")?.let { it.isNotEmpty() && it != NodeRules.VISION } == true) errors += "unsupported flow"
+        if (type == "wireguard") {
+            if (proxy.string("private-key")?.let(KEY32::matches) != true) errors += "WireGuard private key is invalid"
+            for (peer in proxy.array("peers").filterIsInstance<JsonObject>()) {
+                if (peer.string("public-key")?.let(KEY32::matches) != true) errors += "WireGuard peer public key is invalid"
+                if (peer.string("pre-shared-key")?.let { !KEY32.matches(it) } == true) errors += "WireGuard preshared key is invalid"
             }
         }
-        val rules = route?.array("rules").orEmpty().map { it as? JsonObject }
-        rules.forEachIndexed { i, rule ->
-            val target = rule?.string("outbound")
-            if (target != null && target !in outboundTags) out += "route.rules[$i] references an unknown outbound"
+        if (type == "ss" && proxy.string("cipher")?.startsWith("2022-") == true) {
+            val pattern = if (proxy.string("cipher") == "2022-blake3-aes-128-gcm") KEY16 else KEY32
+            if (proxy.string("password")?.split(':')?.all(pattern::matches) != true) errors += "Shadowsocks 2022 key length is invalid"
         }
-        route?.string("final")?.let { if (it !in outboundTags) out += "route.final references an unknown outbound" }
-        if (kind == ConfigKind.PROBE) return
-        if (ConfigGenerator.DNS_LOCAL !in dnsTags) out += "dns has no local server"
-        if (isPlaceholder(root)) return
-        val selfPackage = (rules.getOrNull(2)?.get("package_name") as? JsonArray)?.singleOrNull()
-            ?.let { (it as? JsonPrimitive)?.contentOrNull }
-            ?.takeIf(RoutingBuilder.PACKAGE_NAME::matches)
-        val head = selfPackage?.let { pkg -> RoutingBuilder.headRules(pkg).map { configJson.encodeToJsonElement(RouteRuleDto.serializer(), it) } }
-        if (head == null || rules.size < head.size || head.indices.any { rules[it] != head[it] }) {
-            out += "route.rules must start with sniff, hijack-dns, own package to proxy"
-        }
-        if (route?.string("final") != ConfigGenerator.TAG_PROXY) out += "route.final must be proxy"
+        return errors
     }
 
-    /** The no-node variant of MAIN: nothing routed, every packet ends at a block outbound. */
-    private fun isPlaceholder(root: JsonObject): Boolean {
-        val route = root.obj("route") ?: return false
-        val outbounds = root.array("outbounds")
-        return route.string("final") == ConfigGenerator.TAG_BLOCK &&
-            route.array("rules").isEmpty() &&
-            root.array("endpoints").isEmpty() &&
-            outbounds.isNotEmpty() &&
-            outbounds.all { (it as? JsonObject)?.string("type") == "block" }
-    }
-
-    private fun resolverServer(element: JsonElement?): String? = when (element) {
-        is JsonObject -> element.string("server")
-        is JsonPrimitive -> element.contentOrNull
-        else -> null
-    }
-
-    private fun label(obj: JsonObject): String {
-        val tag = obj.string("tag")
-        if (tag != null && (tag in FIXED_TAGS || SAFE_TAG.matches(tag))) return tag
-        return obj.string("type")?.takeIf { SAFE_TYPE.matches(it) } ?: "?"
-    }
-
-    private fun stringList(element: JsonElement?): List<String> = when (element) {
-        is JsonArray -> element.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-        is JsonPrimitive -> listOfNotNull(element.contentOrNull)
-        else -> emptyList()
-    }
+    private fun strings(value: JsonElement?): List<String> = (value as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
 }

@@ -65,7 +65,7 @@ internal fun ProtocolPicker(selected: FormProtocol?, enabled: Boolean, onPick: (
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         SectionTitle(stringResource(R.string.subs_config_protocol))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FormProtocol.entries.forEach { p ->
+            FormProtocol.entries.filter { it != FormProtocol.JUICITY }.forEach { p ->
                 FilterChip(selected = p == selected, onClick = { onPick(p) }, enabled = enabled, label = { Text(p.label()) })
             }
         }

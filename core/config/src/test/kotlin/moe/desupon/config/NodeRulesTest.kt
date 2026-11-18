@@ -1,234 +1,156 @@
 package moe.desupon.config
 
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.JsonPrimitive
 import moe.desupon.config.Fixtures.byTag
 import moe.desupon.config.Fixtures.objects
 import moe.desupon.config.Fixtures.strings
+import moe.desupon.model.Secret
 import moe.desupon.model.network.DnsSettings
 import moe.desupon.model.network.DnsStrategy
-import moe.desupon.model.Secret
 import moe.desupon.model.node.Node
 import moe.desupon.model.node.NodeId
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
-import kotlin.test.assertFalse
-import kotlin.test.assertNull
-import kotlin.test.assertTrue
+import kotlin.test.*
 
 class NodeRulesTest {
     private val gen = ConfigGenerator()
+    private var serial = 0
+    private fun one(node: Node) = Fixtures.parse(gen.probeConfig(listOf(node)).json.raw()).byTag(node.id.tag)
+    private fun variant(base: Node, from: String, to: String) = base.copy(id = NodeId("%016x".format(++serial) + base.id.hash),
+        outboundJson = Secret(base.outboundJson.raw().replace(from, to).also { check(it.contains(to)) }))
 
-    private fun probe(vararg nodes: Node, dns: DnsSettings = DnsSettings()): JsonObject =
-        Fixtures.parse(gen.probeConfig(nodes.toList(), dns).json.raw())
-
-    private fun one(node: Node): JsonObject = probe(node).byTag(node.id.tag)
-
-    private fun JsonObject.str(vararg path: String): String? {
-        var cur: JsonObject = this
-        for (key in path.dropLast(1)) cur = cur[key]?.jsonObject ?: return null
-        return cur[path.last()]?.jsonPrimitive?.content
+    @Test fun `all supported protocols convert to real Mihomo proxy types`() {
+        val config = gen.probeConfig(Fixtures.all)
+        assertEquals(mapOf(Fixtures.juicity.id to "Juicity is not supported by Mihomo"), config.rejected)
+        val root = Fixtures.parse(config.json.raw())
+        assertEquals(Fixtures.all.size - 1, root.objects("proxies").size)
+        assertEquals("ss", root.byTag(Fixtures.shadowsocks.id.tag).string("type"))
+        assertEquals("socks5", root.byTag(Fixtures.socks.id.tag).string("type"))
+        assertEquals("wireguard", root.byTag(Fixtures.amneziawg.id.tag).string("type"))
+        assertFalse("outbounds" in root || "endpoints" in root || "tun" in root || "rules" in root)
+        assertTrue(root.objects("proxies").none { "tag" in it || "server_port" in it || "domain_resolver" in it })
     }
 
-    @Test
-    fun `xhttp gets default padding and loses the Host header to host`() {
-        val t = one(Fixtures.vlessXhttp)["transport"]!!.jsonObject
-        assertEquals(NodeRules.DEFAULT_X_PADDING, t.str("x_padding_bytes"))
-        assertEquals("cdn.example.com", t.str("host"))
-        assertEquals(setOf("User-Agent"), t["headers"]!!.jsonObject.keys)
-        assertEquals("random", one(Fixtures.vlessXhttp).str("tls", "utls", "fingerprint"))
+    @Test fun `XHTTP uses native option names and preserves normalization`() {
+        val proxy = one(Fixtures.vlessXhttp)
+        assertEquals("xhttp", proxy.string("network"))
+        val options = proxy.obj("xhttp-opts")!!
+        assertEquals(NodeRules.DEFAULT_X_PADDING, options.string("x-padding-bytes"))
+        assertEquals("cdn.example.com", options.string("host"))
+        assertEquals(setOf("User-Agent"), options.obj("headers")!!.keys)
+        assertEquals(listOf("h2", "http/1.1"), proxy["alpn"]!!.strings())
+        assertEquals("random", proxy.string("client-fingerprint"))
+        val quic = one(Fixtures.vlessXhttpH3)
+        assertEquals(listOf("h3", "h2"), quic["alpn"]!!.strings())
+        assertNull(quic["client-fingerprint"])
+        assertEquals("200-800", quic.obj("xhttp-opts")!!.string("x-padding-bytes"))
     }
 
-    @Test
-    fun `explicit xhttp padding is kept`() {
-        assertEquals("200-800", one(Fixtures.vlessXhttpH3).str("transport", "x_padding_bytes"))
+    @Test fun `REALITY preserves keys and enforces chrome with hybrid key exchange`() {
+        val proxy = one(Fixtures.vlessReality)
+        assertEquals("chrome", proxy.string("client-fingerprint"))
+        assertTrue(proxy.bool("tls")!!)
+        assertEquals(Fixtures.REALITY_PUBLIC, proxy.obj("reality-opts")!!.string("public-key"))
+        assertTrue(proxy.obj("reality-opts")!!.bool("support-x25519mlkem768")!!)
+        assertEquals(NodeRules.VISION, proxy.string("flow"))
+        assertEquals(Fixtures.vlessReality.id.tag, proxy.string("name"))
     }
 
-    @Test
-    fun `utls is removed on QUIC`() {
-        for (node in listOf(Fixtures.vlessXhttpH3, Fixtures.hysteria2, Fixtures.hysteria)) {
-            assertNull(one(node)["tls"]!!.jsonObject["utls"], node.displayName)
-        }
-        assertEquals("chrome", one(Fixtures.trojanGrpc).str("tls", "utls", "fingerprint"))
-    }
-
-    @Test
-    fun `reality forces chrome and mlkem, flow udp443 maps to vision`() {
-        val o = one(Fixtures.vlessReality)
-        assertEquals("chrome", o.str("tls", "utls", "fingerprint"))
-        assertEquals("true", o.str("tls", "utls", "enabled"))
-        assertEquals("true", o.str("tls", "reality", "support_x25519mlkem768"))
-        assertEquals(NodeRules.VISION, o.str("flow"))
-        assertEquals(Fixtures.vlessReality.id.tag, o.str("tag"))
-    }
-
-    @Test
-    fun `wireguard goes to endpoints without reserved, keepalive or listen port`() {
-        val root = probe(Fixtures.wireguard, Fixtures.amneziawg, Fixtures.vmessWs)
-        assertEquals(
-            listOf(Fixtures.wireguard.id.tag, Fixtures.amneziawg.id.tag),
-            root.objects("endpoints").map { it.str("tag") },
-        )
-        assertEquals(listOf(Fixtures.vmessWs.id.tag), root.objects("outbounds").map { it.str("tag") })
-        val wg = root.byTag(Fixtures.wireguard.id.tag)
-        assertNull(wg["listen_port"])
+    @Test fun `WireGuard and AmneziaWG map peers addresses and v3 options`() {
+        val wg = one(Fixtures.wireguard)
+        assertEquals("10.66.0.2", wg.string("ip"))
+        assertEquals(Fixtures.WG_PRIVATE, wg.string("private-key"))
         val peer = wg.objects("peers").single()
-        assertNull(peer["reserved"])
-        assertNull(peer["persistent_keepalive_interval"])
-        assertEquals(Fixtures.WG_PSK, peer.str("pre_shared_key"))
+        assertEquals(Fixtures.WG_PSK, peer.string("pre-shared-key"))
+        assertNull(peer["reserved"]); assertNull(peer["persistent-keepalive"])
+        val awg = one(Fixtures.amneziawg).obj("amnezia-wg-option")!!
+        assertEquals(3, awg.int("version"))
+        assertEquals(Fixtures.AWG_HPK, awg.string("header-protection-key"))
+        assertEquals("100000000-100999999", awg.string("h1"))
+        assertTrue(awg.bool("random-trailers")!!)
     }
 
-    @Test
-    fun `amnezia block passes through one to one`() {
-        val source = Fixtures.parse(Fixtures.amneziawg.outboundJson.raw())["amnezia"]
-        assertEquals(source, one(Fixtures.amneziawg)["amnezia"])
+    @Test fun `Hysteria hopping rates and obfuscation map without changing units`() {
+        val hy = one(Fixtures.hysteria)
+        assertEquals("50 Mbps", hy.string("up")); assertEquals("200 Mbps", hy.string("down"))
+        assertEquals(Fixtures.PASSWORD, hy.string("auth-str"))
+        val hy2 = one(Fixtures.hysteria2)
+        assertEquals("20000-30000", hy2.string("ports")); assertEquals("30", hy2.string("hop-interval"))
+        assertEquals("salamander", hy2.string("obfs")); assertEquals(Fixtures.OBFS_PASSWORD, hy2.string("obfs-password"))
+        assertNull(hy2["client-fingerprint"])
     }
 
-    @Test
-    fun `amnezia with header protection and small S is rejected`() {
-        val cfg = gen.probeConfig(listOf(Fixtures.awgSmallPadding, Fixtures.vmessWs))
-        assertTrue(Fixtures.awgSmallPadding.id in cfg.rejected)
-        assertTrue(cfg.rejected.getValue(Fixtures.awgSmallPadding.id).contains("S1-S4"))
-        assertFalse(Fixtures.awgSmallPadding.id.tag in cfg.nodeTags)
+    @Test fun `WS gRPC and TLS fields match upstream options`() {
+        assertEquals("ws", one(Fixtures.vmessWs).string("network"))
+        assertEquals("/ws", one(Fixtures.vmessWs).obj("ws-opts")!!.string("path"))
+        assertEquals("auto", one(Fixtures.vmessWs).string("cipher"))
+        assertEquals("svc", one(Fixtures.trojanGrpc).obj("grpc-opts")!!.string("grpc-service-name"))
+        assertEquals("tj.example.com", one(Fixtures.trojanGrpc).string("sni"))
     }
 
-    private var variants = 0
-
-    private fun variant(base: Node, from: String, to: String) = base.copy(
-        id = NodeId("%016x".format(++variants) + base.id.hash),
-        outboundJson = Secret(base.outboundJson.raw().replace(from, to).also { check(it.contains(to)) }),
-    )
-
-    private fun assertRejected(cases: Map<Node, String>) {
-        val cfg = gen.probeConfig(cases.keys.toList() + Fixtures.vmessWs)
-        for ((node, reason) in cases) assertTrue(cfg.rejected[node.id]?.contains(reason) == true, "$reason: ${cfg.rejected[node.id]}")
-        assertFalse(Fixtures.vmessWs.id in cfg.rejected)
-    }
-
-    @Test
-    fun `amnezia settings the device crashes on or refuses are rejected`() {
-        val awg = Fixtures.amneziawg
-        assertRejected(
-            mapOf(
-                variant(awg, "\"jmax\":159", "\"jmax\":50") to "Jmin above Jmax",
-                variant(awg, "\"jc\":3", "\"jc\":500") to "Jc above 128",
-                variant(awg, "\"s1\":38", "\"s1\":70000") to "size above 65535",
-                variant(awg, "\"h2\":\"200000000-200999999\"", "\"h2\":\"100500000-100600000\"") to "H1-H4 overlap",
-                variant(awg, "\"h2\":\"200000000-200999999\"", "\"h2\":{\"from\":100500000,\"to\":100600000}") to "H1-H4 overlap",
-                variant(awg, "\"h3\":\"300000000-300999999\"", "\"h3\":\"9-1\"") to "H3 is not a range",
-                variant(awg, "\"h3\":\"300000000-300999999\"", "\"h3\":\"300000000 - 300999999\"") to "H3 is not a range",
-                variant(awg, "\"i1\":\"<r 256>\"", "\"i1\":\"<b 0x1>\"") to "I1 is not a tag chain",
-                variant(awg, "\"i1\":\"<r 256>\"", "\"i1\":\"<r 1>\\n<r 2>\"") to "I1 is not a tag chain",
-            ),
+    @Test fun `unsupported security and protocol options reject nodes rather than weaken settings`() {
+        val cases = mapOf(
+            variant(Fixtures.vlessReality, "\"enabled\":true,\"server_name\"", "\"enabled\":true,\"certificate_public_key_sha256\":[\"pin\"],\"server_name\"") to "SPKI",
+            variant(Fixtures.vlessReality, "\"enabled\":true,\"server_name\"", "\"enabled\":true,\"fragment\":true,\"server_name\"") to "fragmentation",
+            variant(Fixtures.vlessReality, "\"enabled\":true,\"server_name\"", "\"enabled\":true,\"certificate\":[\"cert\"],\"server_name\"") to "trust certificates",
+            variant(Fixtures.vlessXhttp, "\"vless\"", "\"vmess\"") to "transport",
+            variant(Fixtures.trojanGrpc, "\"enabled\":true", "\"enabled\":false") to "requires enabled TLS",
+            Fixtures.juicity to "Juicity",
         )
+        for ((node, expected) in cases) assertContains(gen.rejectionReason(node)!!, expected)
+        val built = gen.probeConfig(cases.keys.toList() + Fixtures.socks)
+        assertEquals(cases.keys.map { it.id }.toSet(), built.rejected.keys)
+        assertEquals(listOf(Fixtures.socks.id.tag), built.nodeTags)
     }
 
-    @Test
-    fun `nodes whose outbound the core refuses to build are rejected one by one`() {
-        assertRejected(
-            mapOf(
-                variant(Fixtures.hysteria, "\"up_mbps\":50,", "") to "hysteria upload rate missing",
-                variant(Fixtures.anytls, "\"tls\":{\"enabled\":true,", "\"tls\":{\"enabled\":false,") to "anytls without TLS",
-                variant(Fixtures.wireguard, "\"allowed_ips\":[\"0.0.0.0/0\",\"::/0\"]", "\"allowed_ips\":[]") to "peer allowed_ips missing",
-                variant(Fixtures.tuic, Fixtures.UUID, "00000000-00004000-8000-00000000c0de") to "tuic uuid is not a UUID",
-            ),
-        )
+    @Test fun `TLS options cannot disappear on proxy adapters without matching support`() {
+        fun withTls(node: Node, settings: JsonObject): Node = node.copy(outboundJson = Secret(
+            JsonObject(Fixtures.parse(node.outboundJson.raw()) + ("tls" to settings)).toString(),
+        ))
+        assertContains(gen.rejectionReason(withTls(Fixtures.shadowsocks, jsonObject("enabled" to true)))!!, "TLS is unsupported")
+        assertContains(gen.rejectionReason(withTls(Fixtures.http, jsonObject("enabled" to true, "alpn" to listOf("h2"))))!!, "ALPN")
+        assertContains(gen.rejectionReason(withTls(Fixtures.http, jsonObject("enabled" to true, "ech" to jsonObject("enabled" to true))))!!, "ECH")
     }
 
-    @Test
-    fun `nodes with key shapes the core refuses are rejected one by one`() {
-        val short = "c3ludGhldGljLXNob3J0LWtleS0wMDAwMDAwMDAwMQ=="
-        var n = 0
-        fun variant(base: Node, from: String, to: String) = base.copy(
-            id = NodeId("%016x".format(++n) + base.id.hash),
-            outboundJson = Secret(base.outboundJson.raw().replace(from, to)),
-        )
-        val bad = mapOf(
-            variant(Fixtures.wireguard, Fixtures.WG_PRIVATE, short) to "private_key",
-            variant(Fixtures.amneziawg, Fixtures.WG_PUBLIC, short) to "peer public_key",
-            variant(Fixtures.amneziawg, Fixtures.WG_PSK, short) to "peer pre_shared_key",
-            variant(Fixtures.amneziawg, Fixtures.AWG_HPK, short) to "header_protection_key",
-            variant(Fixtures.vlessReality, Fixtures.REALITY_PUBLIC, short.trimEnd('=')) to "REALITY public_key",
+    @Test fun `invalid keys and rates are rejected individually and errors stay secret-free`() {
+        val cases = mapOf(
+            variant(Fixtures.wireguard, Fixtures.WG_PRIVATE, "short") to "private_key",
+            variant(Fixtures.amneziawg, Fixtures.WG_PUBLIC, "short") to "public_key",
+            variant(Fixtures.vlessReality, Fixtures.REALITY_PUBLIC, "short") to "REALITY public_key",
             variant(Fixtures.shadowsocks, Fixtures.SS_PASSWORD, Fixtures.WG_PSK) to "shadowsocks 2022",
-            variant(Fixtures.tuic, Fixtures.UUID, "uuid") to "tuic uuid",
-            variant(Fixtures.juicity, Fixtures.UUID, "uuid") to "juicity uuid",
-            variant(Fixtures.juicity, Fixtures.JUICITY_PIN, "sha256value") to "juicity pinned_certchain_sha256",
+            variant(Fixtures.tuic, Fixtures.UUID, "not-a-uuid") to "tuic uuid",
+            variant(Fixtures.hysteria, "\"up_mbps\":50,", "") to "upload rate",
+            Fixtures.awgSmallPadding to "S1-S4",
+            variant(Fixtures.amneziawg, "\"jmax\":159", "\"jmax\":50") to "Jmin above Jmax",
+            variant(Fixtures.amneziawg, "\"h2\":\"200000000-200999999\"", "\"h2\":\"100500000-100600000\"") to "H1-H4 overlap",
         )
-        val cfg = gen.probeConfig(bad.keys.toList() + Fixtures.socks)
-        for ((node, reason) in bad) {
-            assertTrue(cfg.rejected[node.id]?.contains(reason) == true, "$reason: ${cfg.rejected[node.id]}")
-        }
-        assertEquals(listOf(Fixtures.socks.id.tag), cfg.nodeTags)
+        val cfg = gen.probeConfig(cases.keys.toList() + Fixtures.socks)
+        for ((node, reason) in cases) assertContains(cfg.rejected.getValue(node.id), reason)
+        for (message in cfg.rejected.values) for (secret in Fixtures.SECRETS) assertFalse(secret in message)
     }
 
-    @Test
-    fun `every node resolves through local with the configured strategy`() {
+    @Test fun `DNS strategy reaches every proxy and repeated nodes appear once`() {
         for (strategy in DnsStrategy.entries) {
-            val root = probe(*Fixtures.all.toTypedArray(), dns = DnsSettings(strategy = strategy))
-            val expected = ConfigGenerator.strategyName(strategy)
-            for (o in root.objects("outbounds") + root.objects("endpoints")) {
-                assertEquals("local", o.str("domain_resolver", "server"))
-                assertEquals(expected, o.str("domain_resolver", "strategy"))
-            }
+            val cfg = gen.probeConfig(Fixtures.all + Fixtures.socks, DnsSettings(strategy = strategy))
+            val proxies = Fixtures.parse(cfg.json.raw()).objects("proxies")
+            assertEquals(1, proxies.count { it.string("name") == Fixtures.socks.id.tag })
+            for (proxy in proxies) assertEquals(if (strategy == DnsStrategy.IPV4_ONLY) "ipv4" else "ipv4-prefer", proxy.string("ip-version"))
         }
-        assertNull(one(Fixtures.shadowsocks)["domain_strategy"])
     }
 
-    @Test
-    fun `non-nodes, FreeTurn, unsupported and malformed nodes are rejected`() {
-        val cfg = gen.probeConfig(listOf(Fixtures.freeturn, Fixtures.unsupported, Fixtures.malformed, Fixtures.socks))
-        assertEquals(setOf(Fixtures.freeturn.id, Fixtures.unsupported.id, Fixtures.malformed.id), cfg.rejected.keys)
-        assertEquals(listOf(Fixtures.socks.id.tag), cfg.nodeTags)
-        assertFailsWith<ConfigException> { gen.probeConfig(listOf(Fixtures.freeturn)) }
+    @Test fun `non nodes malformed nodes and unsupported imports never enter the core`() {
+        val bad = listOf(Fixtures.freeturn, Fixtures.unsupported, Fixtures.malformed)
+        assertEquals(bad.map { it.id }.toSet(), gen.probeConfig(bad + Fixtures.socks).rejected.keys)
+        assertFailsWith<ConfigException> { gen.probeConfig(bad) }
+        assertEquals(Secret.MASK, gen.probeConfig(listOf(Fixtures.socks)).json.toString())
     }
 
-    @Test
-    fun `probe config has nodes only`() {
-        val root = probe(*Fixtures.all.toTypedArray())
-        assertEquals(setOf("log", "dns", "outbounds", "endpoints", "route"), root.keys)
-        assertEquals(Fixtures.all.size, root.objects("outbounds").size + root.objects("endpoints").size)
-        val route = root["route"]!!.jsonObject
-        assertEquals(setOf("auto_detect_interface", "default_domain_resolver"), route.keys)
-        assertEquals(listOf("local"), root["dns"]!!.jsonObject.objects("servers").map { it.str("tag") })
-        assertTrue(root.objects("outbounds").none { it.str("type") in setOf("selector", "urltest", "direct") })
-    }
-
-    @Test
-    fun `duplicate nodes are emitted once`() {
-        val cfg = gen.probeConfig(listOf(Fixtures.socks, Fixtures.socks))
-        assertEquals(1, cfg.nodeTags.size)
-        assertEquals(listOf(Fixtures.socks.id.tag), Fixtures.parse(cfg.json.raw()).objects("outbounds").map { it.str("tag") })
-    }
-
-    @Test
-    fun `h3 leaves the ALPN of TCP transports but stays first on xhttp over QUIC`() {
-        val tcp = one(Fixtures.vlessXhttp)["tls"]!!.jsonObject["alpn"]!!.strings()
-        assertEquals(listOf("h2", "http/1.1"), tcp)
-        val quic = one(Fixtures.vlessXhttpH3)["tls"]!!.jsonObject["alpn"]!!.strings()
-        assertEquals(listOf("h3", "h2"), quic)
-        assertEquals(listOf("h3"), one(Fixtures.hysteria2)["tls"]!!.jsonObject["alpn"]!!.strings())
-    }
-
-    @Test
-    fun `h3 on a TCP transport is a violation`() {
-        val o = Fixtures.parse(
-            """{"type":"trojan","tag":"n-0000000000000001","server":"203.0.113.9","server_port":443,"password":"synthetic",
-               "tls":{"enabled":true,"server_name":"t.example.com","alpn":["h2","h3"]},"domain_resolver":"local"}""",
-        )
-        assertTrue("h3 ALPN on a TCP transport" in NodeRules.violations(o, endpoint = false))
-    }
-
-    @Test
-    fun `a gecko range the core refuses is a violation`() {
-        fun gecko(sizes: String) = Fixtures.parse(
-            """{"type":"hysteria2","tag":"n-0000000000000002","server":"203.0.113.9","server_port":443,"password":"synthetic",
-               "obfs":{"type":"gecko","password":"o"$sizes},"tls":{"enabled":true,"server_name":"h.example.com"},"domain_resolver":"local"}""",
-        )
-        assertTrue("gecko packet size range" in NodeRules.violations(gecko(""","min_packet_size":1300"""), endpoint = false))
-        assertTrue("gecko packet size range" in NodeRules.violations(gecko(""","max_packet_size":3000"""), endpoint = false))
-        assertFalse("gecko packet size range" in NodeRules.violations(gecko(""), endpoint = false))
-        assertFalse("gecko packet size range" in NodeRules.violations(gecko(""","min_packet_size":300,"max_packet_size":1400"""), endpoint = false))
+    @Test fun `TLS ECH and nested secret redaction preserve new format`() {
+        val source = Fixtures.parse(Fixtures.vmessWs.outboundJson.raw())
+        val tls = source.obj("tls")!!
+        val node = Fixtures.vmessWs.copy(outboundJson = Secret(JsonObject(source + ("tls" to JsonObject(tls +
+            ("ech" to jsonObject("enabled" to true, "config" to listOf("-----BEGIN ECH CONFIGS-----", "YWJj", "-----END ECH CONFIGS-----")))))).toString()))
+        assertEquals("YWJj", one(node).obj("ech-opts")!!.string("config"))
     }
 }

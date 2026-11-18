@@ -12,7 +12,7 @@ import kotlin.test.assertTrue
 class LogViewTest {
     private val lines = listOf(
         LogLine.Session(1, 0, started = true),
-        LogLine.Entry(2, 1_000, CoreLogLevel.NOTICE, "sing-box started (0.12s)"),
+        LogLine.Entry(2, 1_000, CoreLogLevel.NOTICE, "Mihomo started (0.12s)"),
         LogLine.Entry(3, 2_000, CoreLogLevel.WARN, "outbound/juicity[n-1]: handshake timeout"),
         LogLine.Entry(4, 3_000, CoreLogLevel.ERROR, "inbound/tun[tun-in]: connection reset"),
         LogLine.Entry(5, 4_000, CoreLogLevel.DEBUG, "dns: exchange example.com. IN A"),
@@ -22,7 +22,8 @@ class LogViewTest {
     @Test
     fun verbosityMapsToTheMostVerboseKeptLevel() {
         assertEquals(CoreLogLevel.ERROR, LogVerbosity.ERRORS.coreLevel())
-        assertEquals(CoreLogLevel.NOTICE, LogVerbosity.WARNINGS.coreLevel(), "start notices come with warnings")
+        assertEquals(CoreLogLevel.OFF, LogVerbosity.OFF.coreLevel())
+        assertEquals(CoreLogLevel.WARN, LogVerbosity.WARNINGS.coreLevel())
         assertEquals(CoreLogLevel.INFO, LogVerbosity.INFO.coreLevel())
         assertEquals(CoreLogLevel.DEBUG, LogVerbosity.DEBUG.coreLevel())
         assertEquals(LogVerbosity.entries.sortedBy { it.coreLevel().core }, LogVerbosity.entries, "entries go from least to most")
@@ -47,7 +48,7 @@ class LogViewTest {
         assertEquals(
             listOf(
                 "00:00:00.000 -- VPN on --",
-                "00:00:01.000 N sing-box started (0.12s)",
+                "00:00:01.000 N Mihomo started (0.12s)",
                 "00:00:02.000 W outbound/juicity[n-1]: handshake timeout",
             ),
             text.lines(),

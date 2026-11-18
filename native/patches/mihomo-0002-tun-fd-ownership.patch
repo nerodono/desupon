@@ -1,0 +1,25 @@
+--- a/listener/sing_tun/server.go
++++ b/listener/sing_tun/server.go
+@@ -134,6 +134,14 @@
+ }
+ 
+ func New(options LC.Tun, tunnel C.Tunnel, additions ...inbound.Addition) (l *Listener, err error) {
++	// An externally supplied descriptor is transferred to this constructor even
++	// when validation fails before sing-tun creates its os.File.
++	pendingFD := options.FileDescriptor
++	defer func() {
++		if err != nil && pendingFD > 0 {
++			_ = os.NewFile(uintptr(pendingFD), "tun").Close()
++		}
++	}()
+ 	if len(additions) == 0 {
+ 		additions = []inbound.Addition{
+ 			inbound.WithInName("DEFAULT-TUN"),
+@@ -489,6 +497,7 @@
+ 		return
+ 	}
+ 
++	pendingFD = 0 // tunIf now owns the descriptor; l.Close handles later errors.
+ 	l.dnsServerIp = dnsServerIp
+ 	// after tun.New sing-tun has set DNS to TUN interface
+ 	resolver.AddSystemDnsBlacklist(dnsServerIp...)

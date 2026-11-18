@@ -6,7 +6,7 @@ minSdk = "29"
 jvmTarget = "17"
 # Installed by flake.nix; AGP's default NDK is not.
 ndk = "28.0.13004108"
-desuponCore = "0.1.0"
+desuponCore = "0.2.0"
 
 # Plugins
 agp = "9.1.1"

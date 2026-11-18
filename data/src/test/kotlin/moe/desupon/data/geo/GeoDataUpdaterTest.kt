@@ -69,7 +69,7 @@ class GeoDataUpdaterTest {
             if (names.any(failing)) throw IllegalStateException("convert failed")
             names.forEach { converted += kind to it }
             File(outDir).mkdirs()
-            names.forEach { File(outDir, "$it.srs").writeText(File(datPath).readText()) }
+            names.forEach { File(outDir, "$it.txt").writeText(File(datPath).readText()) }
             return "[]"
         }
 
@@ -373,6 +373,29 @@ class GeoDataUpdaterTest {
     }
 
     @Test
+    fun legacySrsFilesAreRebuiltFromTheDownloadedDatabaseWithoutDownloadingAgain() = runTest {
+        useServer()
+        serve("/geoip.dat", ok("RU-BLOCKED 2\n"))
+        serve("/geosite.dat", ok("CATEGORY-RU 4\n"))
+        val u = updater()
+        u.update(force = true)
+        for (name in files.convertedNames()) {
+            assertTrue(files.set(name).renameTo(File(files.sets, "$name.srs")))
+        }
+        store.refresh()
+        assertTrue(store.sets.value.isEmpty())
+        val requestsBefore = requests.size
+        bridge.converted.clear()
+
+        u.ensureReferenced(retryFailed = false)
+
+        assertEquals(setOf("geoip-ru-blocked", "geosite-category-ru"), files.convertedNames())
+        assertEquals(2, bridge.converted.size)
+        assertEquals(requestsBefore, requests.size)
+        assertTrue(store.sets.value.values.all { it.path.endsWith(".txt") })
+    }
+
+    @Test
     fun aFailingCategoryLeavesTheOthersUsableAndIsRetriedAfterABackoff() = runTest {
         useServer()
         serve("/geoip.dat", ok("RU 3\nRU-BLOCKED 2\nPRIVATE 1\n"))
@@ -458,13 +481,13 @@ class GeoDataUpdaterTest {
         files.set("geoip-ru").writeText("stale")
         files.set("geoip-gone").writeText("not in the database")
         files.set("geosite-category-ru").delete()
-        File(files.sets, "geoip-ru-blocked.srs.tmp").writeText("leftover")
+        File(files.sets, "geoip-ru-blocked.txt.tmp").writeText("leftover")
         File(files.root, "geosite.dat.tmp").writeText("leftover")
         store.refresh()
         assertTrue("geoip-ru" in store.sets.value)
 
         withContext(Dispatchers.Default) { u.prepareSession() }
-        assertEquals(setOf("geoip-ru-blocked.srs", "geosite-category-ru.srs"), files.sets.list()!!.toSet())
+        assertEquals(setOf("geoip-ru-blocked.txt", "geosite-category-ru.txt"), files.sets.list()!!.toSet())
         assertFalse(File(files.root, "geosite.dat.tmp").exists())
         assertFalse("geoip-ru" in store.sets.value)
         assertEquals(files.set("geoip-ru-blocked").absolutePath, store.sets.value.getValue("geoip-ru-blocked").path)
