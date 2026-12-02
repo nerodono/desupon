@@ -119,7 +119,7 @@ internal object ConfigValidator {
     internal fun checkProxy(proxy: JsonObject): List<String> {
         val errors = mutableListOf<String>()
         val type = proxy.string("type")
-        if (type !in setOf("ss", "socks5", "http", "vless", "vmess", "trojan", "hysteria", "hysteria2", "tuic", "anytls", "wireguard")) errors += "unsupported proxy type"
+        if (type !in setOf("ss", "socks5", "http", "vless", "vmess", "trojan", "hysteria", "hysteria2", "tuic", "anytls", "wireguard", "openvpn")) errors += "unsupported proxy type"
         if (type != "wireguard" && (proxy.string("server").isNullOrBlank() || proxy.int("port") !in 1..65535)) errors += "proxy server or port is invalid"
         // Mihomo maps arbitrary VLESS/VMess user IDs to UUIDs, matching Xray's UUIDMap behavior.
         if (type == "tuic" && proxy.string("uuid")?.let(UUID::matches) != true) errors += "uuid is invalid"
@@ -129,6 +129,17 @@ internal object ConfigValidator {
             if (it.bool("support-x25519mlkem768") != true || proxy.string("client-fingerprint") != "chrome") errors += "REALITY fingerprint or key exchange is invalid"
         }
         if (type == "vless" && proxy.string("flow")?.let { it.isNotEmpty() && it != NodeRules.VISION } == true) errors += "unsupported flow"
+        if (type == "openvpn") {
+            if (proxy.string("ca").isNullOrBlank()) errors += "OpenVPN CA is missing"
+            if (proxy.string("proto") !in setOf("udp", "tcp")) errors += "OpenVPN transport is invalid"
+            val cert = proxy.string("cert")
+            val key = proxy.string("key")
+            if (cert.isNullOrBlank() != key.isNullOrBlank()) errors += "OpenVPN certificate and key must be paired"
+            if (cert.isNullOrBlank() && proxy.string("username").isNullOrBlank()) errors += "OpenVPN authentication is missing"
+            val wraps = listOf("tls-auth", "tls-crypt", "tls-crypt-v2").count { !proxy.string(it).isNullOrBlank() }
+            if (wraps > 1) errors += "OpenVPN control-channel keys are mutually exclusive"
+            errors += openVpnCryptoViolations(proxy)
+        }
         if (type == "wireguard") {
             if (proxy.string("private-key")?.let(KEY32::matches) != true) errors += "WireGuard private key is invalid"
             for (peer in proxy.array("peers").filterIsInstance<JsonObject>()) {

@@ -18,6 +18,8 @@ data class MainConfigRequest(
     /** Nodes to load, best first within a tier. */
     val selection: Map<Tier, List<Node>>,
     val mode: NetworkMode,
+    /** Saved nodes referenced by fixed-node rules; they are loaded without joining the main selector. */
+    val routeNodes: List<Node> = emptyList(),
     val rules: List<SplitRule> = emptyList(),
     /** Rule-set name used in [SplitRule.value] to its local file. */
     val ruleSets: Map<String, LocalRuleSet> = emptyMap(),

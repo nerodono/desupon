@@ -11,7 +11,10 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import moe.desupon.data.repo.NodeRepository
 import moe.desupon.data.repo.SelectionRepository
+import moe.desupon.data.repo.SplitRuleRepository
 import moe.desupon.model.node.NodeId
+import moe.desupon.model.routing.SplitAction
+import moe.desupon.model.routing.SplitRuleKind
 import moe.desupon.model.selection.LocationChoice
 import moe.desupon.model.selection.SetId
 import moe.desupon.model.subscription.SubId
@@ -182,6 +185,30 @@ class MigrationTest {
             val next = n1.copy(ewmaConnectMs = 120.0, madMs = 9.5, lastFailAtMs = 7L, rttSamples = 2, ewmaKbps = 900.0, throttled = true)
             db.probeStatDao().upsert(listOf(next.toEntity(200)))
             assertEquals(next, db.probeStatDao().forNetwork("wifi|k").first { it.nodeId == "n1" }.toModel(key))
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun version5AddsFixedNodeRouteFieldsWithoutChangingExistingRules() = runTest {
+        val file = File(tmp.root, "desupon.db")
+        createSchema(file, 5).apply {
+            execSQL("INSERT INTO split_rule (id, position, enabled, kind, value, action) VALUES (7, 3, 1, 'DOMAIN_SUFFIX', 'example.org', 'DIRECT')")
+            close()
+        }
+        val db = open(file)
+        try {
+            val repo = SplitRuleRepository(db.splitRuleDao())
+            val original = repo.rules.first().single()
+            assertEquals(SplitAction.DIRECT, original.action)
+            assertNull(original.targetNodeId)
+            assertNull(original.dnsServer)
+            repo.update(original.copy(action = SplitAction.NODE, targetNodeId = NodeId("node"), dnsServer = "10.0.0.53"))
+            val updated = repo.rules.first().single()
+            assertEquals(NodeId("node"), updated.targetNodeId)
+            assertEquals("10.0.0.53", updated.dnsServer)
+            assertEquals(SplitRuleKind.DOMAIN_SUFFIX, updated.kind)
         } finally {
             db.close()
         }

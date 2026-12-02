@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import moe.desupon.data.repo.NodeRepository
 import moe.desupon.data.repo.SplitRuleRepository
 import moe.desupon.data.ruleset.RuleSetInfo
 import moe.desupon.data.ruleset.RuleSetStore
@@ -26,11 +27,15 @@ import moe.desupon.feature.settings.logic.PrefixValidator
 import moe.desupon.feature.settings.logic.Reorder
 import moe.desupon.feature.settings.logic.RuleValidation
 import moe.desupon.feature.settings.logic.RuleValidator
+import moe.desupon.model.node.Capability
+import moe.desupon.model.node.NodeId
 import moe.desupon.model.routing.AppSplit
 import moe.desupon.model.routing.SplitAction
 import moe.desupon.model.routing.SplitMode
 import moe.desupon.model.routing.SplitRule
 import moe.desupon.model.routing.SplitRuleKind
+
+data class RouteNode(val id: NodeId, val name: String)
 
 data class SplitAppsState(
     val loading: Boolean = true,
@@ -47,6 +52,7 @@ data class SplitAppsState(
 class SplitTunnelViewModel(
     private val settings: SettingsRepository,
     private val splitRules: SplitRuleRepository,
+    private val nodeRepository: NodeRepository,
     private val ruleSetStore: RuleSetStore,
     private val appsSource: InstalledAppsSource,
     private val ownPackage: String,
@@ -85,6 +91,10 @@ class SplitTunnelViewModel(
 
     val rules: StateFlow<List<SplitRule>> = splitRules.rules
         .map { list -> list.sortedWith(compareBy({ it.order }, { it.id })) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    val routeNodes: StateFlow<List<RouteNode>> = nodeRepository.nodes
+        .map { nodes -> nodes.filter { it.capability == Capability.SUPPORTED }.map { RouteNode(it.id, it.displayName) } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
     /** Bundled sets first, then the downloaded categories, whether converted yet or not. */
@@ -161,15 +171,24 @@ class SplitTunnelViewModel(
     }
 
     /** Validates and stores a new rule (when [id] is null) or an edit; returns the validation outcome. */
-    fun saveRule(id: Long?, kind: SplitRuleKind, value: String, action: SplitAction): RuleValidation {
+    fun saveRule(
+        id: Long?,
+        kind: SplitRuleKind,
+        value: String,
+        action: SplitAction,
+        targetNodeId: NodeId?,
+        dnsServer: String?,
+    ): RuleValidation {
         val result = RuleValidator.validate(kind, value, ruleSets.value.mapTo(HashSet()) { it.name })
         if (result !is RuleValidation.Valid) return result
         launch {
             val existing = id?.let { rid -> splitRules.rules.first().firstOrNull { it.id == rid } }
+            val target = targetNodeId.takeIf { action == SplitAction.NODE }
+            val dns = dnsServer?.trim()?.takeIf { it.isNotEmpty() && action == SplitAction.NODE }
             if (existing == null) {
-                splitRules.add(SplitRule(order = 0, kind = kind, value = result.value, action = action))
+                splitRules.add(SplitRule(order = 0, kind = kind, value = result.value, action = action, targetNodeId = target, dnsServer = dns))
             } else {
-                splitRules.update(existing.copy(kind = kind, value = result.value, action = action))
+                splitRules.update(existing.copy(kind = kind, value = result.value, action = action, targetNodeId = target, dnsServer = dns))
             }
         }
         return result

@@ -9,6 +9,9 @@ import moe.desupon.model.network.DnsSettings
 import moe.desupon.model.network.DnsStrategy
 import moe.desupon.model.network.NetworkMode
 import moe.desupon.model.node.Tier
+import moe.desupon.model.routing.SplitAction
+import moe.desupon.model.routing.SplitRule
+import moe.desupon.model.routing.SplitRuleKind
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -47,6 +50,18 @@ class GoldenTest {
                     dns = DnsSettings(remote = "tls://dns.example.net", strategy = DnsStrategy.IPV4_ONLY),
                     lanBypass = true,
                     mtu = 1400,
+                ),
+            ).json.raw(),
+            "main-fixed-node.json" to gen.mainConfig(
+                MainConfigRequest(
+                    selection = mapOf(Tier.DIRECT to listOf(vlessReality)),
+                    mode = NetworkMode.OPEN,
+                    routeNodes = listOf(openvpn),
+                    rules = listOf(
+                        SplitRule(order = 0, kind = SplitRuleKind.DOMAIN_SUFFIX, value = "corp.example", action = SplitAction.NODE, targetNodeId = openvpn.id, dnsServer = "10.0.0.53"),
+                        SplitRule(order = 1, kind = SplitRuleKind.IP_CIDR, value = "10.20.0.0/16", action = SplitAction.NODE, targetNodeId = openvpn.id),
+                    ),
+                    lanBypass = true,
                 ),
             ).json.raw(),
             "main-placeholder.json" to gen.placeholderConfig(lanBypass = true).raw(),

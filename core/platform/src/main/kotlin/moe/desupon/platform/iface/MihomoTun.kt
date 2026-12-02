@@ -16,7 +16,8 @@ internal object MihomoTun {
         val v4 = tun.optJSONArray("inet4-address").prefixes()
         val v6 = if (config.optBoolean("ipv6", true)) tun.optJSONArray("inet6-address").prefixes() else emptyList()
         require(v4.isNotEmpty()) { "tun: IPv4 address is required" }
-        val excludes = tun.optJSONArray("route-exclude-address").prefixes()
+        val includes = tun.optJSONArray("route-address").prefixes()
+        val excludes = tun.optJSONArray("route-exclude-address").prefixes().flatMap { subtract(it, includes) }
         val roots = listOf(Prefix("0.0.0.0", 0)) + if (v6.isNotEmpty()) listOf(Prefix("::", 0)) else emptyList()
         val dns = v4.map(::nextAddress) + v6.map(::nextAddress)
         val mtu = tun.getInt("mtu")
@@ -25,7 +26,7 @@ internal object MihomoTun {
             mtu = mtu,
             addresses = v4 + v6,
             dnsServers = dns,
-            routes = if (sdk >= 33) roots else roots.flatMap { subtract(it, excludes) },
+            routes = if (sdk >= 33) roots + includes else roots.flatMap { subtract(it, excludes) } + includes,
             excludeRoutes = if (sdk >= 33) excludes else emptyList(),
             allowedApps = apps.include,
             disallowedApps = if (apps.include.isEmpty()) apps.exclude else emptyList(),

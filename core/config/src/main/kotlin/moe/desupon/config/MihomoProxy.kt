@@ -18,7 +18,7 @@ internal object MihomoProxy {
             "shadowsocks" -> "ss"
             "socks" -> "socks5"
             "juicity" -> reject("Juicity is not supported by Mihomo")
-            "vless", "vmess", "trojan", "hysteria", "hysteria2", "tuic", "anytls", "wireguard", "http" -> type
+            "vless", "vmess", "trojan", "hysteria", "hysteria2", "tuic", "anytls", "wireguard", "http", "openvpn" -> type
             else -> reject("proxy protocol is unsupported by Mihomo")
         }
         val body = Fields(source, "node")
@@ -153,6 +153,15 @@ internal object MihomoProxy {
                     body.take("path")?.let { if (scalar(it).isNotEmpty() && scalar(it) != "/") reject("HTTP proxy path is unsupported by Mihomo") }
                     body.copy(out, "headers")
                 }
+            }
+            "openvpn" -> {
+                for (key in listOf(
+                    "proto", "dev", "cipher", "data-ciphers", "data-ciphers-fallback", "auth", "comp-lzo",
+                    "ca", "cert", "key", "tls-auth", "key-direction", "tls-crypt", "tls-crypt-v2",
+                    "username", "password", "peer-info", "ping", "ping-restart", "tran-window",
+                    "handshake-timeout", "mtu", "remote-dns-resolve", "dns",
+                )) body.copy(out, key)
+                out.putIfAbsent("handshake-timeout", JsonPrimitive(30))
             }
             "wireguard" -> wireguard(body, out)
         }

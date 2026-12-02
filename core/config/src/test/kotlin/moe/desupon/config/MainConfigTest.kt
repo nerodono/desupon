@@ -10,6 +10,7 @@ import moe.desupon.model.network.DnsStrategy
 import moe.desupon.model.network.NetworkMode
 import moe.desupon.model.node.Tier
 import moe.desupon.model.routing.SplitAction
+import moe.desupon.model.routing.SplitRule
 import moe.desupon.model.routing.SplitRuleKind
 import kotlin.test.*
 
@@ -122,6 +123,42 @@ class MainConfigTest {
         assertEquals(listOf(1L, 2L, 3L), cfg.skippedRules.map { it.rule.id })
         assertEquals("IP-CIDR,192.0.2.1/32,REJECT", root["rules"]!!.strings()[1])
         assertNull(root["rule-providers"])
+    }
+
+    @Test fun `fixed node rules load auxiliary tunnels without joining the selector`() {
+        val target = Fixtures.socks
+        val second = Fixtures.http
+        val domain = SplitRule(
+            id = 70, order = 1, kind = SplitRuleKind.DOMAIN_SUFFIX, value = "corp.example",
+            action = SplitAction.NODE, targetNodeId = target.id, dnsServer = "10.0.0.53",
+        )
+        val subnet = SplitRule(
+            id = 71, order = 2, kind = SplitRuleKind.IP_CIDR, value = "10.20.0.0/16",
+            action = SplitAction.NODE, targetNodeId = target.id,
+        )
+        val other = SplitRule(
+            id = 72, order = 3, kind = SplitRuleKind.DOMAIN, value = "other.example",
+            action = SplitAction.NODE, targetNodeId = second.id,
+        )
+        val (cfg, root) = build(request.copy(
+            selection = mapOf(Tier.DIRECT to listOf(Fixtures.vlessReality, target, second)),
+            routeNodes = listOf(target, second), rules = listOf(domain, subnet, other), lanBypass = true,
+        ))
+        assertEquals(listOf(Fixtures.vlessReality.id.tag), cfg.nodeTags)
+        assertEquals(listOf(Fixtures.vlessReality.id.tag), root.byTag("proxy")["proxies"]!!.strings())
+        assertEquals("socks5", root.byTag(target.id.tag).string("type"))
+        assertEquals("http", root.byTag(second.id.tag).string("type"))
+        assertEquals(listOf(
+            "PROCESS-NAME,moe.desupon.app,proxy", "DOMAIN-SUFFIX,corp.example,${target.id.tag}",
+            "IP-CIDR,10.20.0.0/16,${target.id.tag}", "DOMAIN,other.example,${second.id.tag}", "MATCH,proxy",
+        ), root["rules"]!!.strings())
+        assertEquals(listOf(
+            "udp://10.0.0.53#${target.id.tag}", "https://1.1.1.1/dns-query#${second.id.tag}",
+        ), root.obj("dns")!!.obj("nameserver-policy")!!.values.map { it.strings().single() })
+        assertEquals(listOf("10.20.0.0/16"), root.obj("tun")!!["route-address"]!!.strings())
+
+        val missing = build(request.copy(rules = listOf(domain))).first
+        assertEquals(listOf(domain.id), missing.skippedRules.map { it.rule.id })
     }
 
     @Test fun `invalid request fails without exposing credentials`() {

@@ -146,10 +146,15 @@ class DaoTest {
     @Test
     fun splitRulesKeepOrderReorderAndReset() = runTest {
         val repo = SplitRuleRepository(db.splitRuleDao())
-        val a = repo.add(SplitRule(order = 99, kind = SplitRuleKind.DOMAIN_SUFFIX, value = "a.example", action = SplitAction.PROXY))
+        val a = repo.add(SplitRule(
+            order = 99, kind = SplitRuleKind.DOMAIN_SUFFIX, value = "a.example", action = SplitAction.NODE,
+            targetNodeId = NodeId("target"), dnsServer = "10.0.0.53",
+        ))
         val b = repo.add(SplitRule(order = 0, kind = SplitRuleKind.IP_CIDR, value = "10.0.0.0/8", action = SplitAction.BLOCK))
         assertEquals(listOf(a, b), repo.rules.first().map { it.id })
         assertEquals(listOf(0, 1), repo.rules.first().map { it.order })
+        assertEquals(NodeId("target"), repo.rules.first().first().targetNodeId)
+        assertEquals("10.0.0.53", repo.rules.first().first().dnsServer)
 
         repo.reorder(listOf(b, a))
         assertEquals(listOf(b, a), repo.rules.first().map { it.id })

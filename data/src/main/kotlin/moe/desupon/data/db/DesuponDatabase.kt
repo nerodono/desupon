@@ -25,7 +25,7 @@ import java.io.File
         DisabledNodeEntity::class,
         SubChainEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = true,
 )
 internal abstract class DesuponDatabase : RoomDatabase() {

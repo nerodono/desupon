@@ -8,6 +8,7 @@ import moe.desupon.model.network.NetworkMode
 import moe.desupon.model.node.Node
 import moe.desupon.model.node.NodeId
 import moe.desupon.model.node.Tier
+import moe.desupon.model.routing.SplitAction
 
 /** Builds Mihomo configs from the stable, persisted subscription-node representation. */
 class ConfigGenerator {
@@ -24,17 +25,28 @@ class ConfigGenerator {
         checkMtu(request.mtu)
         if (!RoutingBuilder.PACKAGE_NAME.matches(request.selfPackage)) throw ConfigException("own package name is invalid")
         val tiers = tierOrder(request.mode).let { it + (request.selection.keys - it.toSet()) }
-        val built = buildNodes(tiers.flatMap { request.selection[it].orEmpty() }, request.dns.strategy)
+        val targetIds = request.rules.filter { it.enabled && it.action == SplitAction.NODE }
+            .mapNotNullTo(HashSet()) { it.targetNodeId }
+        val selectorNodes = tiers.flatMap { request.selection[it].orEmpty() }.filter { it.id !in targetIds }
+        val routeNodes = request.routeNodes.filter { it.id in targetIds }
+        val all = buildNodes((selectorNodes + routeNodes).distinctBy { it.id }, request.dns.strategy)
+        val selectorTags = selectorNodes.map { it.id.tag }.filter { it in all.tags }.distinct()
+        if (selectorTags.isEmpty()) throw ConfigException(listOf("no usable nodes") + all.rejected.map { (id, reason) -> "${id.tag}: $reason" })
+        val built = BuiltNodes(all.proxies, selectorTags, all.rejected)
         val seed = request.preferred?.tag?.takeIf { it in built.tags } ?: built.tags.first()
         val warnings = mutableListOf<String>()
-        val remote = RemoteDns.parse(request.dns.remote) ?: run {
+        val remoteSpec = if (RemoteDns.parse(request.dns.remote) != null) request.dns.remote else {
             warnings += "remote DNS address unsupported, using the default"
-            RemoteDns.parse(DnsSettings.DEFAULT_REMOTE)!!
+            DnsSettings.DEFAULT_REMOTE
         }
-        val routing = RoutingBuilder.build(request.rules, request.ruleSets, request.selfPackage, remote)
+        val remote = RemoteDns.parse(remoteSpec)!!
+        val nodeRoutes = routeNodes.filter { it.id.tag in all.tags }.associate { node ->
+            node.id to NodeRoute(node.id.tag, RemoteDns.parse(remoteSpec, node.id.tag)!!)
+        }
+        val routing = RoutingBuilder.build(request.rules, request.ruleSets, request.selfPackage, remote, nodeRoutes)
         return finish(base(request.dns.ipv4Only) + jsonObject(
             "dns" to dns(request.dns.ipv4Only, remote, routing.dnsPolicies),
-            "tun" to tun(request.mtu, request.lanBypass, request.dns.ipv4Only),
+            "tun" to tun(request.mtu, request.lanBypass, request.dns.ipv4Only, routing.routeAddresses),
             "proxies" to built.proxies,
             // Mihomo selects the first member unless the application explicitly selects another.
             "proxy-groups" to listOf(jsonObject("name" to TAG_PROXY, "type" to "select", "proxies" to listOf(seed) + (built.tags - seed))),
@@ -89,12 +101,13 @@ class ConfigGenerator {
         "fake-ip-range" to "198.19.250.1/30",
     )
 
-    private fun tun(mtu: Int, lanBypass: Boolean, ipv4Only: Boolean) = jsonObject(
+    private fun tun(mtu: Int, lanBypass: Boolean, ipv4Only: Boolean, routeAddresses: List<String> = emptyList()) = jsonObject(
         "enable" to true, "stack" to "gvisor", "mtu" to mtu,
         "auto-route" to false, "auto-detect-interface" to false,
         "dns-hijack" to listOf("any:53", "tcp://any:53"),
         "inet4-address" to TUN_ADDRESS.filterNot { ':' in it },
         "inet6-address" to if (ipv4Only) emptyList() else TUN_ADDRESS.filter { ':' in it },
+        "route-address" to routeAddresses.takeIf { it.isNotEmpty() },
         "route-exclude-address" to LAN_RANGES.takeIf { lanBypass },
     )
 

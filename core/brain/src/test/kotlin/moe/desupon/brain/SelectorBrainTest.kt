@@ -639,6 +639,31 @@ class SelectorBrainTest {
     }
 
     @Test
+    fun `fixed route nodes load even outside the working plan and disappear safely when deleted`() = runTest {
+        val main = Nodes.ss("main")
+        val work = Nodes.ss("work")
+        val h = Harness(this, listOf(main, work))
+        h.alive(main)
+        h.split.rules.value = listOf(SplitRule(
+            order = 0, kind = SplitRuleKind.DOMAIN_SUFFIX, value = "corp.example",
+            action = SplitAction.NODE, targetNodeId = work.id, dnsServer = "10.0.0.53",
+        ))
+        h.connectOn(WIFI)
+
+        val initial = h.libbox.reloads.single().json
+        assertTrue("corp.example,${work.tag}" in initial)
+        assertTrue("udp://10.0.0.53#${work.tag}" in initial)
+        h.assertOn(main)
+
+        h.nodeRepo.nodes.value = listOf(main)
+        runCurrent()
+        assertEquals(2, h.libbox.reloads.size)
+        assertTrue(work.tag !in h.libbox.reloads.last().json)
+        h.assertOn(main)
+        h.assertReloadsSelected()
+    }
+
+    @Test
     fun `ipv4 only keeps IPv6 out of the tun from the placeholder on, and toggling it reloads the tun`() = runTest {
         val d1 = Nodes.ss("d1")
         val h = Harness(this, listOf(d1))

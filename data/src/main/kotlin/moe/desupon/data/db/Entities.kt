@@ -130,6 +130,8 @@ internal data class SplitRuleEntity(
     val kind: String,
     val value: String,
     val action: String,
+    val targetNodeId: String? = null,
+    val dnsServer: String? = null,
 )
 
 /** A node promoted to the RU tier on one network. */

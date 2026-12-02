@@ -66,6 +66,7 @@ internal object Normalizer {
         "socks" -> Protocol.SOCKS
         "http" -> Protocol.HTTP
         "wireguard" -> if (o.child("amnezia")?.isNotEmpty() == true) Protocol.AMNEZIAWG else Protocol.WIREGUARD
+        "openvpn" -> Protocol.OPENVPN
         else -> malformed("unknown type")
     }
 
@@ -208,6 +209,7 @@ internal object Normalizer {
             "tuic", "juicity" -> "${o.str("uuid").orEmpty()}:${o.rawStr("password").orEmpty()}"
             "socks", "http" -> o.str("username")?.let { "$it:${o.rawStr("password").orEmpty()}" }
             "wireguard" -> "${o.str("private_key").orEmpty()}|${peer?.str("public_key").orEmpty()}"
+            "openvpn" -> o.str("username")?.let { "$it:${o.rawStr("password").orEmpty()}" } ?: o.str("key")
             else -> null
         }
         val transport = o.child("transport")

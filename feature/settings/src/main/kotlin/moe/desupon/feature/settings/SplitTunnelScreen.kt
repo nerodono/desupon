@@ -86,6 +86,7 @@ import moe.desupon.feature.settings.ui.SwitchRow
 import moe.desupon.feature.settings.ui.actionLabel
 import moe.desupon.feature.settings.ui.kindLabel
 import moe.desupon.feature.settings.ui.ruleSetTitle
+import moe.desupon.model.routing.SplitAction
 import moe.desupon.model.routing.SplitMode
 import moe.desupon.model.routing.SplitRule
 import moe.desupon.model.routing.SplitRuleKind
@@ -109,6 +110,7 @@ fun SplitTunnelScreen(
     val rules by viewModel.rules.collectAsStateWithLifecycle()
     val ruleSets by viewModel.ruleSets.collectAsStateWithLifecycle()
     val usableRuleSets by viewModel.usableRuleSets.collectAsStateWithLifecycle()
+    val routeNodes by viewModel.routeNodes.collectAsStateWithLifecycle()
 
     Scaffold(
         modifier = modifier,
@@ -174,7 +176,7 @@ fun SplitTunnelScreen(
         ) {
             when (tab) {
                 SplitTab.APPS -> appsTab(apps, viewModel)
-                SplitTab.RULES -> rulesTab(rules, ruleSets, usableRuleSets, viewModel, onEdit = { editing = it.id })
+                SplitTab.RULES -> rulesTab(rules, ruleSets, usableRuleSets, routeNodes, viewModel, onEdit = { editing = it.id })
             }
         }
     }
@@ -201,12 +203,13 @@ fun SplitTunnelScreen(
         RuleEditDialog(
             initial = editedRule,
             ruleSets = ruleSets,
+            routeNodes = routeNodes,
             onDismiss = {
                 creating = false
                 editing = null
             },
-            onSave = { kind, value, action ->
-                viewModel.saveRule(editedRule?.id, kind, value, action)
+            onSave = { kind, value, action, targetNodeId, dnsServer ->
+                viewModel.saveRule(editedRule?.id, kind, value, action, targetNodeId, dnsServer)
             },
         )
     }
@@ -483,6 +486,7 @@ private fun LazyListScope.rulesTab(
     rules: List<SplitRule>,
     ruleSets: List<RuleSetInfo>,
     usableRuleSets: Set<String>,
+    routeNodes: List<RouteNode>,
     viewModel: SplitTunnelViewModel,
     onEdit: (SplitRule) -> Unit,
 ) {
@@ -507,10 +511,13 @@ private fun LazyListScope.rulesTab(
     }
     itemsIndexed(rules, key = { _, rule -> rule.id }) { index, rule ->
         val set = rule.value.trim()
+        val target = routeNodes.firstOrNull { it.id == rule.targetNodeId }
         RuleCard(
             rule = rule,
             ruleSet = if (rule.kind == SplitRuleKind.RULE_SET) infos[set] else null,
+            targetName = target?.name,
             unavailable = rule.kind == SplitRuleKind.RULE_SET && (set !in infos || (rule.enabled && set !in usableRuleSets)),
+            nodeUnavailable = rule.action == SplitAction.NODE && target == null,
             canMoveUp = index > 0,
             canMoveDown = index < rules.lastIndex,
             onEnabled = { viewModel.setRuleEnabled(rule, it) },
@@ -525,7 +532,9 @@ private fun LazyListScope.rulesTab(
 private fun RuleCard(
     rule: SplitRule,
     ruleSet: RuleSetInfo?,
+    targetName: String?,
     unavailable: Boolean,
+    nodeUnavailable: Boolean,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
     onEnabled: (Boolean) -> Unit,
@@ -549,13 +558,13 @@ private fun RuleCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    "${kindLabel(rule.kind)} · ${actionLabel(rule.action)}",
+                    "${kindLabel(rule.kind)} · ${actionLabel(rule.action)}" + targetName?.let { ": $it" }.orEmpty(),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = contentAlpha),
                 )
-                if (unavailable) {
+                if (unavailable || nodeUnavailable) {
                     Text(
-                        stringResource(R.string.rule_set_unavailable),
+                        stringResource(if (nodeUnavailable) R.string.rule_target_node_unavailable else R.string.rule_set_unavailable),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )

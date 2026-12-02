@@ -239,13 +239,21 @@
 
     <string name="rule_action_direct">Напрямую</string>
     <string name="rule_action_proxy">Через VPN</string>
+    <string name="rule_action_node">Через сервер</string>
     <string name="rule_action_block">Блокировать</string>
+    <string name="rule_target_node">Сервер</string>
+    <string name="rule_target_node_pick">Выбрать сервер</string>
+    <string name="rule_target_node_required">Выберите сервер</string>
+    <string name="rule_target_node_unavailable">Сервер удалён или недоступен — правило не применяется</string>
+    <string name="rule_dns_optional">DNS через этот сервер (необязательно)</string>
+    <string name="rule_dns_hint">Например, 10.0.0.1 или tls://dns.internal</string>
 
     <string name="rule_error_empty">Введите значение</string>
     <string name="rule_error_domain">Некорректный домен</string>
     <string name="rule_error_keyword">Только латиница, цифры, точка, дефис и подчёркивание</string>
     <string name="rule_error_cidr">Некорректный IP-адрес или подсеть</string>
     <string name="rule_error_rule_set">Выберите набор правил</string>
+    <string name="rule_error_dns">Некорректный DNS-сервер</string>
 
     <string name="rule_set_category_ru">Российские сервисы</string>
     <string name="rule_set_tld_ru">Домены .ru, .рф, .su</string>

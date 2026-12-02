@@ -67,7 +67,15 @@ internal object Migrations {
         }
     }
 
-    val ALL = arrayOf(V1_V2, V2_V3, V3_V4, V4_V5)
+    /** Rules may send matching traffic through any saved node, optionally using its own DNS. */
+    val V5_V6 = object : Migration(5, 6) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `split_rule` ADD COLUMN `targetNodeId` TEXT")
+            db.execSQL("ALTER TABLE `split_rule` ADD COLUMN `dnsServer` TEXT")
+        }
+    }
+
+    val ALL = arrayOf(V1_V2, V2_V3, V3_V4, V4_V5, V5_V6)
 
     private fun splitJoinedUrls(db: SupportSQLiteDatabase) {
         val rows = ArrayList<Pair<Long, String>>()

@@ -14,6 +14,7 @@ enum class Protocol {
     HTTP,
     WIREGUARD,
     AMNEZIAWG,
+    OPENVPN,
     FREETURN,
 }
 

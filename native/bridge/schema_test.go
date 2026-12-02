@@ -28,6 +28,7 @@ func TestGoldenProxyOptionNames(t *testing.T) {
 		"tuic":      reflect.TypeOf(outbound.TuicOption{}),
 		"anytls":    reflect.TypeOf(outbound.AnyTLSOption{}),
 		"wireguard": reflect.TypeOf(outbound.WireGuardOption{}),
+		"openvpn":   reflect.TypeOf(outbound.OpenVPNOption{}),
 	}
 	root := "../../core/config/src/test/resources/golden"
 	checked := 0

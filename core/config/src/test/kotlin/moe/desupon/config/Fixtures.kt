@@ -210,9 +210,18 @@ object Fixtures {
         udpOnly = true,
     )
 
+    val openvpn = node(
+        Protocol.OPENVPN, "vpn.corp.example", 1194,
+        """
+        {"type":"openvpn","server":"vpn.corp.example","server_port":1194,"proto":"udp","dev":"tun",
+         "cipher":"AES-256-GCM","auth":"SHA256","username":"user","password":"$PASSWORD",
+         "ca":"-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----","handshake-timeout":30}
+        """,
+    )
+
     val all = listOf(
         vlessXhttp, vlessXhttpH3, vlessReality, vlessEncryption, vmessWs, trojanGrpc, shadowsocks,
-        hysteria, hysteria2, tuic, juicity, anytls, socks, http, wireguard, amneziawg,
+        hysteria, hysteria2, tuic, juicity, anytls, socks, http, wireguard, amneziawg, openvpn,
     )
 
     val awgSmallPadding = node(

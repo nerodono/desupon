@@ -80,6 +80,7 @@ import moe.desupon.model.probe.ProbeStage
 import moe.desupon.model.probe.ProbeStat
 import moe.desupon.model.probe.Throughput
 import moe.desupon.model.routing.ConnectionSettings
+import moe.desupon.model.routing.SplitAction
 import moe.desupon.model.routing.SplitRule
 import moe.desupon.model.routing.SplitRuleKind
 import moe.desupon.model.selection.ChainStep
@@ -266,11 +267,17 @@ class SelectorBrain(
     }
 
     /** [ruleSets] holds only the sets enabled rules reference, so other sets coming and going reload nothing. */
-    private data class SplitSettings(val rules: List<SplitRule>, val settings: ConnectionSettings, val ruleSets: Map<String, LocalRuleSet>) {
+    private data class SplitSettings(
+        val rules: List<SplitRule>,
+        val settings: ConnectionSettings,
+        val ruleSets: Map<String, LocalRuleSet>,
+        val routeNodes: List<Node>,
+    ) {
         companion object {
-            fun of(rules: List<SplitRule>, settings: ConnectionSettings, sets: Map<String, LocalRuleSet>): SplitSettings {
+            fun of(rules: List<SplitRule>, settings: ConnectionSettings, sets: Map<String, LocalRuleSet>, nodes: List<Node>): SplitSettings {
                 val used = rules.filter { it.enabled && it.kind == SplitRuleKind.RULE_SET }.mapTo(HashSet()) { it.value.trim() }
-                return SplitSettings(rules, settings, sets.filterKeys { it in used })
+                val targets = rules.filter { it.enabled && it.action == SplitAction.NODE }.mapNotNullTo(HashSet()) { it.targetNodeId }
+                return SplitSettings(rules, settings, sets.filterKeys { it in used }, nodes.filter { it.id in targets })
             }
         }
     }
@@ -368,7 +375,7 @@ class SelectorBrain(
             _live.value = emptySet()
             _step.value = null
             net = network.filterNotNull().first()
-            split = SplitSettings.of(splitRules.rules.first(), settings.settings.first(), ruleSets.first())
+            split = SplitSettings.of(splitRules.rules.first(), settings.settings.first(), ruleSets.first(), nodeRepo.nodes.first())
             selection = selectionPort.selection.first()
             while (true) {
                 try {
@@ -384,7 +391,9 @@ class SelectorBrain(
             onEstablished()
             scope.launch { network.collect { events.send(if (it == null) Event.Offline else Event.Net(it)) } }
             scope.launch {
-                combine(splitRules.rules, settings.settings, ruleSets) { r, s, sets -> SplitSettings.of(r, s, sets) }.collect { events.send(Event.Split(it)) }
+                combine(splitRules.rules, settings.settings, ruleSets, nodeRepo.nodes) { r, s, sets, nodes ->
+                    SplitSettings.of(r, s, sets, nodes)
+                }.collect { events.send(Event.Split(it)) }
             }
             scope.launch { selectionPort.selection.collect { events.send(Event.Selection(it)) } }
             scope.launch { watchTraffic() }
@@ -525,6 +534,7 @@ class SelectorBrain(
                 configGen.mainConfig(
                     MainConfigRequest(
                         selection = target.topK,
+                        routeNodes = split.routeNodes,
                         mode = mode,
                         rules = split.rules,
                         ruleSets = split.ruleSets,

@@ -13,6 +13,6 @@ val settingsModule = module {
     viewModel {
         SettingsViewModel(get(), get(), getOrNull<LastConfigSource>() ?: LastConfigSource.None, get(), get(), get(), androidContext().packageName)
     }
-    viewModel { SplitTunnelViewModel(get(), get(), get(), get(), androidContext().packageName) }
+    viewModel { SplitTunnelViewModel(get(), get(), get(), get(), get(), androidContext().packageName) }
     viewModel { CoreLogViewModel(get(), get()) }
 }

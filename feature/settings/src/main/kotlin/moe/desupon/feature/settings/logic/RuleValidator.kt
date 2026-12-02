@@ -2,9 +2,10 @@ package moe.desupon.feature.settings.logic
 
 import moe.desupon.model.routing.SplitRuleKind
 import java.net.IDN
+import java.net.URI
 import java.util.Locale
 
-enum class RuleError { EMPTY, INVALID_DOMAIN, INVALID_KEYWORD, INVALID_CIDR, UNKNOWN_RULE_SET }
+enum class RuleError { EMPTY, INVALID_DOMAIN, INVALID_KEYWORD, INVALID_CIDR, UNKNOWN_RULE_SET, INVALID_DNS }
 
 sealed interface RuleValidation {
     /** [value] is the normalized form to store. */
@@ -36,6 +37,19 @@ object RuleValidator {
                 ?: return RuleValidation.Invalid(RuleError.UNKNOWN_RULE_SET)
         }
         return RuleValidation.Valid(value)
+    }
+
+    fun validDns(raw: String): Boolean {
+        val text = raw.trim()
+        if (text.isEmpty()) return false
+        val uri = try {
+            URI(if ("://" in text) text else if (text.count { it == ':' } > 1) "udp://[${text.removeSurrounding("[", "]")}]" else "udp://$text")
+        } catch (_: Exception) {
+            return false
+        }
+        if (uri.scheme?.lowercase(Locale.ROOT) !in setOf("https", "h3", "tls", "quic", "tcp", "udp")) return false
+        if (uri.host.isNullOrEmpty() || uri.userInfo != null || uri.query != null || uri.fragment != null || uri.port !in -1..65535 || uri.port == 0) return false
+        return uri.scheme.lowercase(Locale.ROOT) in setOf("https", "h3") || uri.path.isNullOrEmpty() || uri.path == "/"
     }
 
     /** Lowercase ASCII (punycode) domain without a trailing dot; null if malformed or IP-like. */

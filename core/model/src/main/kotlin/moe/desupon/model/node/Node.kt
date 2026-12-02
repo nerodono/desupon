@@ -13,7 +13,7 @@ data class Node(
     val country: String?,
     val capability: Capability,
     /**
-     * Stable imported outbound schema (based on sing-box, endpoint when [isEndpoint]) without `tag`.
+     * Stable imported outbound schema (mostly based on sing-box, endpoint when [isEndpoint]) without `tag`.
      * The config generator converts it to a Mihomo proxy named [NodeId.tag]; keeping this schema preserves saved profiles.
      * A chained node lists the outbounds it dials through, nearest first, under [CHAIN_KEY]; the generator links them with `detour`.
      */

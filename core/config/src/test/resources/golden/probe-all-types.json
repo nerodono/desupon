@@ -301,6 +301,22 @@
         "h4": "400000000-400999999",
         "version": 3
       }
+    },
+    {
+      "name": "n-55afbad0315243ec",
+      "type": "openvpn",
+      "server": "vpn.corp.example",
+      "port": 1194,
+      "ip-version": "ipv4-prefer",
+      "udp": true,
+      "proto": "udp",
+      "dev": "tun",
+      "cipher": "AES-256-GCM",
+      "auth": "SHA256",
+      "ca": "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----",
+      "username": "user",
+      "password": "synthetic-password-7f3a",
+      "handshake-timeout": 30
     }
   ]
 }

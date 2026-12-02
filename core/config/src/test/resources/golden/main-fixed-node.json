@@ -1,0 +1,153 @@
+{
+  "mode": "rule",
+  "log-level": "silent",
+  "ipv6": true,
+  "port": 0,
+  "socks-port": 0,
+  "mixed-port": 0,
+  "redir-port": 0,
+  "tproxy-port": 0,
+  "allow-lan": false,
+  "find-process-mode": "always",
+  "profile": {
+    "store-selected": false,
+    "store-fake-ip": false
+  },
+  "dns": {
+    "enable": true,
+    "ipv6": true,
+    "enhanced-mode": "redir-host",
+    "use-hosts": false,
+    "use-system-hosts": false,
+    "default-nameserver": [
+      "system"
+    ],
+    "proxy-server-nameserver": [
+      "system"
+    ],
+    "direct-nameserver": [
+      "system"
+    ],
+    "nameserver": [
+      "https://1.1.1.1/dns-query#proxy"
+    ],
+    "nameserver-policy": {
+      "rule-set:desupon-dns-0": [
+        "udp://10.0.0.53#n-55afbad0315243ec"
+      ]
+    },
+    "fake-ip-range": "198.19.250.1/30"
+  },
+  "tun": {
+    "enable": true,
+    "stack": "gvisor",
+    "mtu": 1500,
+    "auto-route": false,
+    "auto-detect-interface": false,
+    "dns-hijack": [
+      "any:53",
+      "tcp://any:53"
+    ],
+    "inet4-address": [
+      "198.19.250.1/30"
+    ],
+    "inet6-address": [
+      "fdc8:6e1a:9d3f::1/126"
+    ],
+    "route-address": [
+      "10.20.0.0/16"
+    ],
+    "route-exclude-address": [
+      "10.0.0.0/8",
+      "172.16.0.0/12",
+      "192.168.0.0/16",
+      "169.254.0.0/16",
+      "fc00::/7",
+      "fe80::/10"
+    ]
+  },
+  "proxies": [
+    {
+      "name": "n-e2a92cf576bdf872",
+      "type": "vless",
+      "server": "203.0.113.20",
+      "port": 443,
+      "ip-version": "ipv4-prefer",
+      "udp": true,
+      "tls": true,
+      "servername": "www.example.org",
+      "client-fingerprint": "chrome",
+      "reality-opts": {
+        "public-key": "VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU",
+        "short-id": "0123abcd",
+        "support-x25519mlkem768": true
+      },
+      "uuid": "00000000-0000-4000-8000-00000000c0de",
+      "flow": "xtls-rprx-vision"
+    },
+    {
+      "name": "n-55afbad0315243ec",
+      "type": "openvpn",
+      "server": "vpn.corp.example",
+      "port": 1194,
+      "ip-version": "ipv4-prefer",
+      "udp": true,
+      "proto": "udp",
+      "dev": "tun",
+      "cipher": "AES-256-GCM",
+      "auth": "SHA256",
+      "ca": "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----",
+      "username": "user",
+      "password": "synthetic-password-7f3a",
+      "handshake-timeout": 30
+    }
+  ],
+  "proxy-groups": [
+    {
+      "name": "proxy",
+      "type": "select",
+      "proxies": [
+        "n-e2a92cf576bdf872"
+      ]
+    }
+  ],
+  "rules": [
+    "PROCESS-NAME,moe.desupon.app,proxy",
+    "DOMAIN-SUFFIX,corp.example,n-55afbad0315243ec",
+    "IP-CIDR,10.20.0.0/16,n-55afbad0315243ec",
+    "MATCH,proxy"
+  ],
+  "rule-providers": {
+    "desupon-dns-0": {
+      "type": "inline",
+      "behavior": "classical",
+      "payload": [
+        "DOMAIN-SUFFIX,corp.example"
+      ]
+    }
+  },
+  "sniffer": {
+    "enable": true,
+    "override-destination": false,
+    "sniff": {
+      "HTTP": {
+        "ports": [
+          "80",
+          "8080-8880"
+        ]
+      },
+      "TLS": {
+        "ports": [
+          "443",
+          "8443"
+        ]
+      },
+      "QUIC": {
+        "ports": [
+          "443",
+          "8443"
+        ]
+      }
+    }
+  }
+}

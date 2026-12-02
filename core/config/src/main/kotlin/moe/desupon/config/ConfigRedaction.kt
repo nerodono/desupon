@@ -15,6 +15,7 @@ object ConfigRedaction {
         "password", "uuid", "username", "auth", "auth_str", "token", "psk", "secret", "key",
         "private_key", "public_key", "pre_shared_key", "short_id", "header_protection_key",
         "plugin_opts", "encryption", "reserved", "obfs", "private_key_passphrase", "obfs_password", "preshared_key",
+        "ca", "cert", "tls_auth", "tls_crypt", "tls_crypt_v2", "peer_info",
     )
 
     private val pretty = Json { prettyPrint = true }

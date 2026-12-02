@@ -5,6 +5,7 @@ import moe.desupon.parser.LinkParser
 import moe.desupon.parser.SkipReason
 import moe.desupon.parser.SubscriptionHeaders
 import moe.desupon.parser.format.ClashFormat
+import moe.desupon.parser.format.OpenVpnFormat
 import moe.desupon.parser.format.SingBoxFormat
 import moe.desupon.parser.format.Sip008Format
 import moe.desupon.parser.format.XrayFormat
@@ -21,13 +22,16 @@ internal object BodyDecoder {
     private val LINK_LINE = Regex("(?m)^\\s*[A-Za-z][A-Za-z0-9+.-]*://")
     private val INTERFACE = Regex("(?im)^\\s*\\[interface]\\s*$")
 
-    /** Detection order: wg-quick INI, JSON, Clash YAML, link list, then base64 with one recursive pass. */
+    /** Detection order: wg-quick INI, OpenVPN, JSON, Clash YAML, link list, then base64 with one recursive pass. */
     fun decode(body: String, allowBase64: Boolean = true): Decoded {
         val t = stripBom(body).trim()
         if (t.isEmpty()) return Decoded(BodyFormat.EMPTY, false, emptyList(), emptyMap())
 
         if (WireGuard.looksLikeIni(t) && INTERFACE.containsMatchIn(t)) {
             return Decoded(BodyFormat.WG_CONF, false, listOf(entry("wireguard") { listOf(WireGuard.ini(t)) }), emptyMap())
+        }
+        if (OpenVpnFormat.looksLike(t)) {
+            return Decoded(BodyFormat.OVPN, false, listOf(entry("openvpn") { OpenVpnFormat.parse(t) }), emptyMap())
         }
         if (t[0] == '{' || t[0] == '[') {
             parseJsonOrNull(t)?.let { root ->

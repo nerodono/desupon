@@ -25,9 +25,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -47,11 +44,13 @@ import androidx.compose.ui.unit.dp
 import moe.desupon.data.ruleset.RuleSetInfo
 import moe.desupon.data.ruleset.RuleSetStore
 import moe.desupon.feature.settings.R
+import moe.desupon.feature.settings.RouteNode
 import moe.desupon.feature.settings.logic.RuleError
 import moe.desupon.feature.settings.logic.RuleSetGroup
 import moe.desupon.feature.settings.logic.RuleSetSearch
 import moe.desupon.feature.settings.logic.RuleValidation
 import moe.desupon.feature.settings.logic.RuleValidator
+import moe.desupon.model.node.NodeId
 import moe.desupon.model.routing.SplitAction
 import moe.desupon.model.routing.SplitRule
 import moe.desupon.model.routing.SplitRuleKind
@@ -64,8 +63,9 @@ import java.util.Locale
 internal fun RuleEditDialog(
     initial: SplitRule?,
     ruleSets: List<RuleSetInfo>,
+    routeNodes: List<RouteNode>,
     onDismiss: () -> Unit,
-    onSave: (SplitRuleKind, String, SplitAction) -> RuleValidation,
+    onSave: (SplitRuleKind, String, SplitAction, NodeId?, String?) -> RuleValidation,
 ) {
     var kind by rememberSaveable { mutableStateOf(initial?.kind ?: SplitRuleKind.DOMAIN_SUFFIX) }
     var text by rememberSaveable { mutableStateOf(initial?.value?.takeIf { initial.kind != SplitRuleKind.RULE_SET }.orEmpty()) }
@@ -73,13 +73,18 @@ internal fun RuleEditDialog(
         mutableStateOf(initial?.value?.takeIf { initial.kind == SplitRuleKind.RULE_SET } ?: ruleSets.firstOrNull()?.name)
     }
     var action by rememberSaveable { mutableStateOf(initial?.action ?: SplitAction.DIRECT) }
+    var targetNodeId by rememberSaveable { mutableStateOf(initial?.targetNodeId?.hash) }
+    var dnsServer by rememberSaveable { mutableStateOf(initial?.dnsServer.orEmpty()) }
     var touched by rememberSaveable { mutableStateOf(initial != null) }
     var picking by rememberSaveable { mutableStateOf(false) }
+    var pickingNode by rememberSaveable { mutableStateOf(false) }
 
     val names = remember(ruleSets) { ruleSets.mapTo(HashSet()) { it.name } }
     val value = if (kind == SplitRuleKind.RULE_SET) ruleSet.orEmpty() else text
     val validation = RuleValidator.validate(kind, value, names)
     val error = (validation as? RuleValidation.Invalid)?.error?.takeIf { touched }
+    val dnsValid = dnsServer.isBlank() || RuleValidator.validDns(dnsServer)
+    val routeValid = action != SplitAction.NODE || targetNodeId != null && dnsValid
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -118,30 +123,69 @@ internal fun RuleEditDialog(
                     )
                 }
                 Caption(R.string.rules_action)
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    SplitAction.entries.forEachIndexed { index, a ->
-                        SegmentedButton(
-                            selected = action == a,
-                            onClick = { action = a },
-                            shape = SegmentedButtonDefaults.itemShape(index, SplitAction.entries.size),
-                            icon = {},
-                            label = { Text(actionLabel(a), maxLines = 1) },
-                        )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SplitAction.entries.forEach { a ->
+                        FilterChip(selected = action == a, onClick = { action = a; touched = true }, label = { Text(actionLabel(a)) })
                     }
+                }
+                if (action == SplitAction.NODE) {
+                    Caption(R.string.rule_target_node)
+                    val selectedNode = routeNodes.firstOrNull { it.id.hash == targetNodeId }
+                    NodeField(
+                        title = selectedNode?.name ?: targetNodeId ?: stringResource(R.string.rule_target_node_pick),
+                        onClick = { pickingNode = true },
+                    )
+                    if (touched && targetNodeId == null) Note(stringResource(R.string.rule_target_node_required), MaterialTheme.colorScheme.error)
+                    OutlinedTextField(
+                        value = dnsServer,
+                        onValueChange = { dnsServer = it; touched = true },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text(stringResource(R.string.rule_dns_optional)) },
+                        isError = !dnsValid,
+                        supportingText = {
+                            Text(stringResource(if (dnsValid) R.string.rule_dns_hint else R.string.rule_error_dns))
+                        },
+                    )
                 }
             }
         },
         confirmButton = {
             TextButton(
-                enabled = validation is RuleValidation.Valid,
+                enabled = validation is RuleValidation.Valid && routeValid,
                 onClick = {
                     touched = true
-                    if (onSave(kind, value, action) is RuleValidation.Valid) onDismiss()
+                    if (onSave(kind, value, action, targetNodeId?.let(::NodeId), dnsServer) is RuleValidation.Valid) onDismiss()
                 },
             ) { Text(stringResource(R.string.action_save)) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } },
     )
+
+    if (pickingNode) {
+        AlertDialog(
+            onDismissRequest = { pickingNode = false },
+            title = { Text(stringResource(R.string.rule_target_node)) },
+            text = {
+                LazyColumn(Modifier.heightIn(max = PICKER_MAX_HEIGHT)) {
+                    items(routeNodes, key = { it.id.hash }) { node ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                targetNodeId = node.id.hash
+                                touched = true
+                                pickingNode = false
+                            }.padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = node.id.hash == targetNodeId, onClick = null)
+                            Text(node.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { pickingNode = false }) { Text(stringResource(R.string.action_cancel)) } },
+        )
+    }
 
     if (picking) {
         RuleSetPickerDialog(
@@ -154,6 +198,20 @@ internal fun RuleEditDialog(
             },
             onDismiss = { picking = false },
         )
+    }
+}
+
+@Composable
+private fun NodeField(title: String, onClick: () -> Unit) {
+    Surface(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+    ) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = stringResource(R.string.rule_target_node_pick))
+        }
     }
 }
 
@@ -298,6 +356,7 @@ internal fun actionLabel(action: SplitAction): String = stringResource(
     when (action) {
         SplitAction.DIRECT -> R.string.rule_action_direct
         SplitAction.PROXY -> R.string.rule_action_proxy
+        SplitAction.NODE -> R.string.rule_action_node
         SplitAction.BLOCK -> R.string.rule_action_block
     },
 )
@@ -345,6 +404,7 @@ private fun errorText(error: RuleError): String = stringResource(
         RuleError.INVALID_KEYWORD -> R.string.rule_error_keyword
         RuleError.INVALID_CIDR -> R.string.rule_error_cidr
         RuleError.UNKNOWN_RULE_SET -> R.string.rule_error_rule_set
+        RuleError.INVALID_DNS -> R.string.rule_error_dns
     },
 )
 

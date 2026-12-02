@@ -14,10 +14,10 @@ import kotlin.test.assertTrue
 @RunWith(RobolectricTestRunner::class)
 class TunSpecTest {
     private val apps = PackageOverrides(emptyList(), listOf("org.example.bank"))
-    private fun config(ipv6: Boolean = true, excludes: String = "[]", mtu: Int = 1500) = """
+    private fun config(ipv6: Boolean = true, excludes: String = "[]", includes: String = "[]", mtu: Int = 1500) = """
         {"ipv6":$ipv6,"tun":{"enable":true,"auto-route":false,"mtu":$mtu,
         "inet4-address":["198.19.250.1/30"],"inet6-address":["fdc8:6e1a:9d3f::1/126"],
-        "route-exclude-address":$excludes}}
+        "route-address":$includes,"route-exclude-address":$excludes}}
     """.trimIndent()
 
     @Test
@@ -60,6 +60,18 @@ class TunSpecTest {
         assertFalse(spec.routes.any { it.isIpv6 })
         assertFalse(spec.routes.any { contains(it, "10.1.1.1") })
         assertEquals(1, spec.routes.count { contains(it, "8.8.8.8") })
+    }
+
+    @Test
+    fun fixedNodeSubnetsOverrideBroaderLanExclusions() {
+        val old = MihomoTun.spec(config(excludes = """["10.0.0.0/8"]""", includes = """["10.20.0.0/16"]"""), apps, sdk = 29)
+        val current = MihomoTun.spec(config(excludes = """["10.0.0.0/8"]""", includes = """["10.20.0.0/16"]"""), apps, sdk = 34)
+        for (spec in listOf(old, current)) {
+            assertTrue(spec.routes.any { contains(it, "10.20.1.2") })
+            assertFalse(spec.excludeRoutes.any { contains(it, "10.20.1.2") })
+        }
+        assertFalse(old.routes.any { contains(it, "10.30.1.2") })
+        assertTrue(current.excludeRoutes.any { contains(it, "10.30.1.2") })
     }
 
     @Test

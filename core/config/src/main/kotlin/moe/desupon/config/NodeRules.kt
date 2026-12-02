@@ -212,6 +212,18 @@ internal object NodeRules {
                 xhttpBaseViolations(download, "xhttp download", out)
             }
         }
+        if (type == "openvpn") {
+            if (obj.string("ca").isNullOrBlank()) out += "OpenVPN inline CA missing"
+            if (obj.string("proto") !in setOf("udp", "tcp")) out += "OpenVPN transport unsupported"
+            val cert = obj.string("cert")
+            val key = obj.string("key")
+            if (cert.isNullOrBlank() != key.isNullOrBlank()) out += "OpenVPN cert and key must be paired"
+            if (cert.isNullOrBlank() && obj.string("username").isNullOrBlank()) out += "OpenVPN authentication missing"
+            if (listOf("tls-auth", "tls-crypt", "tls-crypt-v2").count { !obj.string(it).isNullOrBlank() } > 1) {
+                out += "OpenVPN control-channel keys are mutually exclusive"
+            }
+            out += openVpnCryptoViolations(obj)
+        }
         if (type == "wireguard") {
             if (obj.containsKey("listen_port")) out += "endpoint listen_port set"
             if (obj.bool("system") == true) out += "endpoint uses a system interface"
@@ -310,6 +322,24 @@ internal object NodeRules {
             else -> false
         }
     }
+}
+
+private val OPENVPN_CIPHERS = setOf(
+    "AES-128-GCM", "AES-192-GCM", "AES-256-GCM", "AES-128-CBC", "AES-192-CBC", "AES-256-CBC", "CHACHA20-POLY1305",
+)
+private val OPENVPN_AUTHS = setOf("MD5", "SHA1", "SHA256", "SHA384", "SHA512")
+
+internal fun openVpnCryptoViolations(obj: JsonObject): List<String> {
+    val errors = mutableListOf<String>()
+    val cipher = obj.string("cipher")?.uppercase()
+    if (cipher != null && cipher !in OPENVPN_CIPHERS) errors += "OpenVPN cipher unsupported"
+    val offered = obj.array("data-ciphers").mapNotNull { (it as? JsonPrimitive)?.content }
+    if (offered.any { it.uppercase() !in OPENVPN_CIPHERS }) errors += "OpenVPN data cipher unsupported"
+    val fallback = obj.string("data-ciphers-fallback")?.uppercase()
+    if (fallback != null && fallback !in OPENVPN_CIPHERS) errors += "OpenVPN fallback cipher unsupported"
+    val auth = obj.string("auth")?.uppercase()
+    if (auth != null && auth !in OPENVPN_AUTHS) errors += "OpenVPN auth digest unsupported"
+    return errors
 }
 
 internal fun parseObject(text: String): JsonObject? = try {

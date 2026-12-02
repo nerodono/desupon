@@ -112,6 +112,7 @@ internal object Format {
         Protocol.HTTP -> "HTTP"
         Protocol.WIREGUARD -> "WireGuard"
         Protocol.AMNEZIAWG -> "AmneziaWG"
+        Protocol.OPENVPN -> "OpenVPN"
         Protocol.FREETURN -> "FreeTurn"
     }
 }

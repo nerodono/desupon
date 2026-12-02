@@ -34,7 +34,7 @@ import moe.desupon.parser.link.WgConf
 import moe.desupon.parser.link.WgPeer
 
 internal object SingBoxFormat {
-    val PROXY_TYPES = setOf("vless", "vmess", "trojan", "shadowsocks", "hysteria", "hysteria2", "tuic", "juicity", "anytls", "socks", "http", "wireguard")
+    val PROXY_TYPES = setOf("vless", "vmess", "trojan", "shadowsocks", "hysteria", "hysteria2", "tuic", "juicity", "anytls", "socks", "http", "wireguard", "openvpn")
     private val NON_PROXY = setOf("direct", "block", "dns", "selector", "urltest", "fallback", "failover", "loadbalance")
 
     fun isConfig(root: JsonElement): Boolean = when (root) {

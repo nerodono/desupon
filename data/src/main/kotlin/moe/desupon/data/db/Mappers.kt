@@ -115,11 +115,22 @@ internal fun SplitRule.toEntity() = SplitRuleEntity(
     kind = kind.name,
     value = value,
     action = action.name,
+    targetNodeId = targetNodeId?.hash,
+    dnsServer = dnsServer,
 )
 
 /** Null when the row names a kind or action this build no longer knows. */
 internal fun SplitRuleEntity.toModel(): SplitRule? {
     val k = enumOrNull<SplitRuleKind>(kind) ?: return null
     val a = enumOrNull<SplitAction>(action) ?: return null
-    return SplitRule(id = id, order = order, enabled = enabled, kind = k, value = value, action = a)
+    return SplitRule(
+        id = id,
+        order = order,
+        enabled = enabled,
+        kind = k,
+        value = value,
+        action = a,
+        targetNodeId = targetNodeId?.let(::NodeId),
+        dnsServer = dnsServer,
+    )
 }

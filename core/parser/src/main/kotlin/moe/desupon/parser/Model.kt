@@ -15,6 +15,9 @@ enum class BodyFormat {
 
     /** A bare wg-quick / AmneziaWG `.conf`. */
     WG_CONF,
+
+    /** An OpenVPN client profile. */
+    OVPN,
     UNKNOWN,
 }
 

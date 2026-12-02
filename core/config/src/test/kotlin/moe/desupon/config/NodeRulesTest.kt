@@ -28,6 +28,8 @@ class NodeRulesTest {
         assertEquals("ss", root.byTag(Fixtures.shadowsocks.id.tag).string("type"))
         assertEquals("socks5", root.byTag(Fixtures.socks.id.tag).string("type"))
         assertEquals("wireguard", root.byTag(Fixtures.amneziawg.id.tag).string("type"))
+        assertEquals("openvpn", root.byTag(Fixtures.openvpn.id.tag).string("type"))
+        assertEquals(30, root.byTag(Fixtures.openvpn.id.tag).int("handshake-timeout"))
         assertFalse("outbounds" in root || "endpoints" in root || "tun" in root || "rules" in root)
         assertTrue(root.objects("proxies").none { "tag" in it || "server_port" in it || "domain_resolver" in it })
     }

@@ -32,6 +32,7 @@ Tap the bottom bar to open the list of countries with their ping. The ping is "w
 - Send all apps through the VPN, only the selected ones, or all except the selected ones.
 - Russian banking, marketplace and government-services apps, plus every `ru.*` / `su.*` package, bypass the VPN by default.
 - Rules by domain, IP and rule sets: the bundled ones, or any category from the geoip / geosite databases below.
+- A rule can use any saved server as its own simultaneous tunnel, with an optional DNS server through the same tunnel. Fixed servers stay outside the main automatic selector, and several fixed tunnels can be active at once.
 - **IPv4 only** removes IPv6 from the tunnel: tunneled apps get no IPv6 at all, and DNS returns no IPv6 addresses.
 
 ### 🌐 geoip / geosite databases
@@ -71,13 +72,13 @@ When the phone wakes up, Desupon resets sessions that may have expired during sl
 
 - Add a subscription by link, from the clipboard, by scanning a QR code with the camera, from a photo of a QR code, or by sharing text to Desupon from another app. None of this needs Google services.
 - Subscription URL mirrors and automatic updates.
-- Protocols: VLESS (REALITY, XHTTP), VMess, Trojan, Shadowsocks, Hysteria2 (salamander and gecko obfuscation), TUIC, AnyTLS, WireGuard / AmneziaWG, SOCKS / HTTP.
-- Subscription formats: share-link lists (plain or base64), sing-box JSON, Xray JSON, Clash / mihomo YAML, SIP008, and WireGuard / AmneziaWG `.conf` files.
+- Protocols: VLESS (REALITY, XHTTP), VMess, Trojan, Shadowsocks, Hysteria2 (salamander and gecko obfuscation), TUIC, AnyTLS, WireGuard / AmneziaWG, OpenVPN, SOCKS / HTTP.
+- Subscription formats: share-link lists (plain or base64), sing-box JSON, Xray JSON, Clash / mihomo YAML, SIP008, WireGuard / AmneziaWG `.conf`, and OpenVPN `.ovpn` files.
 
 ### 🔑 Configs
 
 - Single server configs live on their own **Configs** tab, separate from subscriptions. Add them by link, from the clipboard, by QR code from the camera or a photo, or by sharing text to Desupon.
-- Enter a config by hand with a per-protocol form covering every protocol subscriptions support (VLESS with REALITY / XHTTP, VMess, Trojan, Shadowsocks, Hysteria2, Hysteria v1, TUIC, AnyTLS, WireGuard, AmneziaWG, SOCKS5, HTTP), or as a share link, sing-box JSON or a WireGuard / AmneziaWG `.conf` in a text editor with live checking.
+- Enter a config by hand with a per-protocol form covering every protocol subscriptions support (VLESS with REALITY / XHTTP, VMess, Trojan, Shadowsocks, Hysteria2, Hysteria v1, TUIC, AnyTLS, WireGuard, AmneziaWG, SOCKS5, HTTP), or as a share link, sing-box JSON, WireGuard / AmneziaWG `.conf`, or OpenVPN `.ovpn` in a text editor with live checking.
 - The form checks values the core would refuse or crash on before saving, such as AmneziaWG H1–H4 ranges that overlap or Jmin above Jmax.
 - Edit saved configs the same way. Fields the form doesn't show are kept as they are.
 

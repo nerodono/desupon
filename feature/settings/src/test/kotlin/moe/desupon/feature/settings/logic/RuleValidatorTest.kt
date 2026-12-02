@@ -85,6 +85,16 @@ class RuleValidatorTest {
     }
 
     @Test
+    fun fixedRouteDnsAcceptsSupportedEndpointsOnly() {
+        for (good in listOf("10.0.0.53", "udp://10.0.0.53:5353", "tls://dns.internal", "https://dns.internal/dns-query", "2001:db8::53")) {
+            assertEquals(true, RuleValidator.validDns(good), good)
+        }
+        for (bad in listOf("", "ftp://dns.internal", "https://user:pass@dns.internal", "udp://dns.internal/path", "udp://dns.internal:99999")) {
+            assertEquals(false, RuleValidator.validDns(bad), bad)
+        }
+    }
+
+    @Test
     fun ruleSetMustBeAvailable() {
         assertEquals("geoip-ru", valid(SplitRuleKind.RULE_SET, "geoip-ru"))
         assertEquals(RuleError.UNKNOWN_RULE_SET, error(SplitRuleKind.RULE_SET, "geosite-cn"))
