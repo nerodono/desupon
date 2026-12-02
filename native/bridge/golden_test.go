@@ -89,6 +89,26 @@ func TestSystemDNSPreservesCredentialsAndPolicyOrder(t *testing.T) {
 	}
 }
 
+func TestSystemDNSPreservesIPv6Zone(t *testing.T) {
+	source := `{"dns":{"enable":true,"nameserver":["system"],"default-nameserver":["system"]},"proxies":[],"rules":["MATCH,REJECT"]}`
+	replaced := replaceSystemDNS(source, "fe80::1%wlan0,192.168.1.1")
+	parsed, _, err := parseConfig(replaced)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeConfig(parsed)
+	servers := parsed.DNS.NameServer
+	if len(servers) != 2 {
+		t.Fatalf("unexpected DNS servers: %+v", servers)
+	}
+	if got := servers[0].Addr; got != "[fe80::1%wlan0]:53" {
+		t.Fatalf("IPv6 zone changed: %q", got)
+	}
+	if got := servers[1].Addr; got != "192.168.1.1:53" {
+		t.Fatalf("IPv4 DNS changed: %q", got)
+	}
+}
+
 func TestNativeParsePreservesDNSPolicyOrder(t *testing.T) {
 	config := `{"dns":{"enable":true,"nameserver":["192.0.2.53"],"default-nameserver":["192.0.2.53"],"nameserver-policy":{"z.example":["192.0.2.1"],"a.example":["192.0.2.2"]}}}`
 	parsed, _, err := parseConfig(config)

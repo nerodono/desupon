@@ -412,7 +412,11 @@ func replaceSystemDNS(content, csv string) string {
 	values := []string{}
 	for _, s := range strings.Split(csv, ",") {
 		if ip, err := netip.ParseAddr(strings.TrimSpace(s)); err == nil {
-			values = append(values, ip.String())
+			value := ip.String()
+			if ip.Zone() != "" {
+				value = "udp://[" + strings.ReplaceAll(value, "%", "%25") + "]"
+			}
+			values = append(values, value)
 		}
 	}
 	if len(values) == 0 {
