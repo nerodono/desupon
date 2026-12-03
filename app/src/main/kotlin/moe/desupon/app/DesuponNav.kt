@@ -19,6 +19,7 @@ import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteType
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
@@ -31,6 +32,8 @@ import androidx.navigation.compose.rememberNavController
 import kotlinx.coroutines.flow.Flow
 import moe.desupon.feature.home.HomeScreen
 import moe.desupon.feature.home.SimpleHomeScreen
+import moe.desupon.feature.settings.AppUpdateStatus
+import moe.desupon.feature.settings.AppUpdateUiState
 import moe.desupon.feature.settings.ConfigScreen
 import moe.desupon.feature.settings.SettingsScreen
 import moe.desupon.feature.settings.SplitTunnelScreen
@@ -70,6 +73,8 @@ private fun NavController.navigateTop(dest: TopDestination) = navigate(dest.rout
 fun DesuponNav(requests: Flow<TopDestination>) {
     val nav = rememberNavController()
     val imports = koinInject<SubscriptionImportRequests>()
+    val updates = koinInject<AppUpdateManager>()
+    val updateState by updates.state.collectAsStateWithLifecycle()
     val entry by nav.currentBackStackEntryAsState()
     val current = TopDestination.entries.firstOrNull { it.route == entry?.destination?.route }
 
@@ -121,6 +126,8 @@ fun DesuponNav(requests: Flow<TopDestination>) {
                     SettingsScreen(
                         onOpenSplitTunnel = { nav.navigate(ROUTE_SPLIT) },
                         onOpenConfig = { nav.navigate(ROUTE_CONFIG) },
+                        appUpdate = updateState.toSettingsUi(updates.currentVersion),
+                        onCheckAppUpdate = updates::checkNow,
                         contentPadding = padding,
                     )
                 }
@@ -129,6 +136,15 @@ fun DesuponNav(requests: Flow<TopDestination>) {
             composable(ROUTE_CONFIG) { ConfigScreen(onBack = { nav.popBackStack() }) }
         }
     }
+}
+
+private fun AppUpdateState.toSettingsUi(currentVersion: String): AppUpdateUiState = when (this) {
+    AppUpdateState.Idle -> AppUpdateUiState(currentVersion)
+    AppUpdateState.Checking -> AppUpdateUiState(currentVersion, AppUpdateStatus.CHECKING)
+    AppUpdateState.UpToDate -> AppUpdateUiState(currentVersion, AppUpdateStatus.UP_TO_DATE)
+    AppUpdateState.CheckFailed -> AppUpdateUiState(currentVersion, AppUpdateStatus.FAILED)
+    is AppUpdateState.Available -> AppUpdateUiState(currentVersion, AppUpdateStatus.AVAILABLE, release.version)
+    is AppUpdateState.Downloading -> AppUpdateUiState(currentVersion, AppUpdateStatus.DOWNLOADING, release.version)
 }
 
 /** Simple mode's whole UI: no navigation, so only the screen's hidden exit leads anywhere else; shared links get a yes/no prompt. */

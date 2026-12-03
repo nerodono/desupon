@@ -41,6 +41,7 @@ class MainActivity : ComponentActivity() {
     private val settings: SettingsRepository by inject()
     private val vpn: VpnControl by inject()
     private val imports: SubscriptionImportRequests by inject()
+    private val appUpdates: AppUpdateManager by inject()
 
     private val destinations = Channel<TopDestination>(Channel.CONFLATED)
     private val destinationRequests = destinations.receiveAsFlow()
@@ -89,6 +90,7 @@ class MainActivity : ComponentActivity() {
                 } else {
                     DesuponNav(requests = destinationRequests)
                 }
+                AppUpdateDialog(appUpdates)
             }
         }
     }

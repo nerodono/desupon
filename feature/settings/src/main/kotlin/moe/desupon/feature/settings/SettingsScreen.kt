@@ -80,6 +80,8 @@ private enum class SettingsDialog { DNS, USER_AGENT, GEOIP_URL, GEOSITE_URL, RES
 fun SettingsScreen(
     onOpenSplitTunnel: () -> Unit,
     onOpenConfig: () -> Unit,
+    appUpdate: AppUpdateUiState,
+    onCheckAppUpdate: () -> Unit,
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(),
     viewModel: SettingsViewModel = koinViewModel(),
@@ -128,6 +130,7 @@ fun SettingsScreen(
                 )
             }
         }
+        item { AppUpdateSection(appUpdate, onCheckAppUpdate) }
         item {
             Section(R.string.settings_section_logs) {
                 LogLevelSelector(logVerbosity, viewModel::setLogVerbosity)
@@ -185,6 +188,30 @@ fun SettingsScreen(
             dismissButton = { TextButton(onClick = { dialog = null }) { Text(stringResource(R.string.action_cancel)) } },
         )
         null -> Unit
+    }
+}
+
+@Composable
+private fun AppUpdateSection(state: AppUpdateUiState, onCheck: () -> Unit) {
+    Section(R.string.settings_section_application) {
+        val subtitle = when (state.status) {
+            AppUpdateStatus.IDLE -> stringResource(R.string.settings_app_update_schedule, state.currentVersion)
+            AppUpdateStatus.CHECKING -> stringResource(R.string.settings_app_update_checking)
+            AppUpdateStatus.UP_TO_DATE -> stringResource(R.string.settings_app_update_latest, state.currentVersion)
+            AppUpdateStatus.AVAILABLE -> stringResource(R.string.settings_app_update_available, state.currentVersion, state.availableVersion.orEmpty())
+            AppUpdateStatus.DOWNLOADING -> stringResource(R.string.settings_app_update_downloading, state.availableVersion.orEmpty())
+            AppUpdateStatus.FAILED -> stringResource(R.string.settings_app_update_failed, state.currentVersion)
+        }
+        val running = state.status == AppUpdateStatus.CHECKING || state.status == AppUpdateStatus.DOWNLOADING
+        SettingsRow(
+            title = stringResource(R.string.settings_app_update),
+            subtitle = subtitle,
+            icon = SettingsGlyphs.Download,
+            enabled = !running,
+            onClick = onCheck,
+        ) {
+            if (running) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+        }
     }
 }
 

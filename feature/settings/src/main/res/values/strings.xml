@@ -132,6 +132,15 @@
     <string name="config_copy">Скопировать</string>
     <string name="config_copied">Скопировано</string>
 
+    <string name="settings_section_application">Приложение</string>
+    <string name="settings_app_update">Обновление приложения</string>
+    <string name="settings_app_update_schedule">Версия %1$s · проверка раз в день при запуске</string>
+    <string name="settings_app_update_checking">Проверка обновлений…</string>
+    <string name="settings_app_update_latest">Версия %1$s · установлена последняя версия</string>
+    <string name="settings_app_update_available">%1$s → %2$s · нажмите, чтобы проверить снова</string>
+    <string name="settings_app_update_downloading">Скачивание версии %1$s…</string>
+    <string name="settings_app_update_failed">Версия %1$s · не удалось проверить обновления</string>
+
     <string name="settings_section_logs">Логи</string>
     <string name="settings_logs_core">Логи Mihomo</string>
     <string name="settings_logs_core_summary">Журнал ядра Mihomo и сетевых протоколов. Хранится только в памяти до закрытия приложения</string>

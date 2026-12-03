@@ -22,6 +22,7 @@ open class DesuponApp : Application() {
         koin.get<CoreLogBuffer>()
         val lifecycle = ProcessLifecycleOwner.get().lifecycle
         lifecycle.addObserver(koin.get<SubscriptionAutoUpdate>())
+        lifecycle.addObserver(koin.get<AppUpdateManager>())
         lifecycle.addObserver(koin.get<GeoDataAutoUpdate>().also { it.start() })
     }
 }

@@ -7,4 +7,14 @@
     <string name="nav_logs">Логи</string>
     <string name="consent_denied">Без разрешения подключиться не получится</string>
     <string name="consent_unavailable">Система не дала запросить разрешение на подключение</string>
+    <string name="update_title">Доступно обновление</string>
+    <string name="update_version">Desupon %1$s → %2$s</string>
+    <string name="update_whats_new">Что нового</string>
+    <string name="update_install">Обновить</string>
+    <string name="update_later">Позже</string>
+    <string name="update_cancel">Отмена</string>
+    <string name="update_downloading">Скачивание Desupon %1$s</string>
+    <string name="update_progress">%1$d%%</string>
+    <string name="update_download_failed">Не удалось скачать или открыть установщик. Попробуйте ещё раз.</string>
+    <string name="update_link_unavailable">Не удалось открыть страницу релиза</string>
 </resources>
